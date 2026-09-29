@@ -326,6 +326,22 @@ The [MCP Inspector](https://github.com/modelcontextprotocol/inspector) is handy 
 trying the tools by hand:
 `npx @modelcontextprotocol/inspector docker run -i --rm -v swissjobhunter-data:/data swissjobhunter-mcp`.
 
+### Continuous integration
+
+[`ci.yml`](.github/workflows/ci.yml) runs on every push to `main` and every pull
+request, on a **self-hosted runner**. It lints, runs the offline tests on Python 3.11
+and 3.12, builds the Docker image, and checks that the container answers an MCP
+handshake over stdio. The runner needs:
+
+- Linux x64 with Docker; the runner user must be able to run `docker` without `sudo`
+- `python3` with the `venv` module (`actions/setup-python` installs 3.11 and 3.12
+  into the runner's tool cache)
+- Outbound HTTPS to GitHub, PyPI, Docker Hub and the Playwright CDN
+
+Pull requests from forks are skipped, so outside code never runs on your machine.
+The live board checks ([`scraper-health.yml`](.github/workflows/scraper-health.yml))
+stay manual.
+
 ### Layout
 
 ```

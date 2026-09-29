@@ -40,12 +40,18 @@ jobs:
       IMAGE: ghcr.io/${{ github.repository_owner }}/swissjobhunter-mcp
       TAG: ${{ github.ref_type == 'tag' && github.ref_name || 'latest' }}
       TAG2: ${{ github.ref_type == 'tag' && github.ref_name || format('main-{0}', github.run_number) }}
+      # The workflow's own token by default. If GHCR refuses it, add a repository
+      # secret GHCR_TOKEN (a personal access token with write:packages) instead.
+      REGISTRY_TOKEN: ${{ secrets.GHCR_TOKEN || secrets.GITHUB_TOKEN }}
 
     steps:
       - uses: actions/checkout@v5
 
       - name: Log in to GitHub Container Registry
-        run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
+        # Token as an argument, not piped: Windows PowerShell 5.1 appends "\r\n"
+        # to piped input, which corrupts --password-stdin. The value is masked in
+        # the log, and the default token expires when the job ends.
+        run: docker login ghcr.io --username ${{ github.actor }} --password ${{ env.REGISTRY_TOKEN }}
 
       - name: Create multi-platform builder (no-op if it already exists)
         # The default Docker Desktop builder can't always build several

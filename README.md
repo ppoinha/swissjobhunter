@@ -48,6 +48,10 @@ image for amd64 and arm64 on every push to `main` (tag `:latest`) and on every
 release tag `v*` (tag `:v1.2.3`), and pushes it to the GitHub Container Registry.
 It runs on the self-hosted runner, like CI. The first build takes around 20 minutes
 because arm64 is built under emulation; later builds reuse cached layers.
+It logs in with the workflow's own token. If the run stops at *Log in to GitHub
+Container Registry* with `denied`, create a personal access token (classic) with
+the `write:packages` scope and add it as the repository secret `GHCR_TOKEN`
+(*Settings → Secrets and variables → Actions*); the workflow then uses it instead.
 
 To pull it:
 

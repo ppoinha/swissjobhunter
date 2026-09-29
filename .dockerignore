@@ -27,3 +27,6 @@ docker-compose.yml
 .vscode/
 .idea/
 .DS_Store
+
+# CI helpers (mounted at run time, not needed in the image)
+ci/

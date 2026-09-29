@@ -1,0 +1,5 @@
+# Check everything out with LF line endings, including on Windows: CI runs
+# ci/test.sh with `sh` inside a Linux container, which fails on CRLF.
+* text=auto eol=lf
+*.png binary
+*.pdf binary

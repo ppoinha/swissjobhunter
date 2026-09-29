@@ -60,3 +60,27 @@ def test_http_port_is_published_on_localhost_only():
     compose = _read("docker-compose.yml")
     assert '"127.0.0.1:8000:8000"' in compose
     assert "MCP_TRANSPORT: streamable-http" in compose
+
+
+def _ci_run_commands() -> list[str]:
+    import yaml
+
+    workflow = yaml.safe_load(_read(".github/workflows/ci.yml"))
+    return [step["run"] for job in workflow["jobs"].values()
+            for step in job["steps"] if "run" in step]
+
+
+@pytest.mark.parametrize("bash_only", ["$PWD", "$IMAGE", "||", "&&", "<<", "\\\n", "$("])
+def test_ci_steps_run_under_powershell_and_bash(bash_only):
+    """
+    The self-hosted runner may be Windows (PowerShell 5.1) or Linux/macOS
+    (bash): each step must be one plain command using ${{ }} expressions only.
+    """
+    for command in _ci_run_commands():
+        assert "\n" not in command.strip(), f"multi-line step: {command!r}"
+        assert bash_only not in command, f"{bash_only!r} is not portable: {command!r}"
+
+
+def test_ci_scripts_keep_lf_line_endings():
+    assert "eol=lf" in _read(".gitattributes")
+    assert b"\r\n" not in (ROOT / "ci" / "test.sh").read_bytes()

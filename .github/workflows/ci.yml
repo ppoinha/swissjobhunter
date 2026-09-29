@@ -11,9 +11,11 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
-# Everything runs inside containers, so the self-hosted runner only needs
-# Docker — no host Python — and the same workflow works on amd64 and arm64
-# (e.g. a Raspberry Pi 4/5 with a 64-bit OS).
+# Everything runs inside Linux containers, so the self-hosted runner only needs
+# Docker. Each step is a single plain `docker` command (GitHub expressions, no
+# shell variables, pipes or heredocs), so the same workflow runs under
+# PowerShell on a Windows runner and bash on a Linux/macOS runner, on amd64 or
+# arm64. The container-side logic lives in ci/.
 jobs:
   test:
     name: Tests (Python ${{ matrix.python-version }})
@@ -24,24 +26,16 @@ jobs:
       github.event.pull_request.head.repo.full_name == github.repository
     runs-on: self-hosted
     strategy:
+      fail-fast: false
       matrix:
         python-version: ["3.11", "3.12"]
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Lint and offline tests
-        # The checkout is mounted read-only and copied, so nothing root-owned
-        # is left in the runner's workspace. Live board checks are deselected
-        # by default (see scraper-health.yml).
-        run: |
-          docker run --rm -v "$PWD":/src:ro python:${{ matrix.python-version }}-slim sh -ec '
-            cp -r /src /app && cd /app
-            uname -m
-            pip install --quiet --disable-pip-version-check --root-user-action=ignore -e ".[dev]"
-            ruff check .
-            pytest -v --tb=short
-          '
+        # Live board checks are deselected by default (see scraper-health.yml).
+        run: docker run --rm -v "${{ github.workspace }}:/src:ro" python:${{ matrix.python-version }}-slim sh /src/ci/test.sh
 
   docker:
     name: Docker image builds and serves MCP
@@ -49,50 +43,16 @@ jobs:
       github.event_name != 'pull_request' ||
       github.event.pull_request.head.repo.full_name == github.repository
     runs-on: self-hosted
-    env:
-      IMAGE: swissjobhunter-mcp:ci-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Build (runner's native architecture)
-        run: docker build -t "$IMAGE" .
+        run: docker build -t swissjobhunter-mcp:ci-${{ github.run_id }}-${{ github.run_attempt }} .
 
-      - name: MCP handshake over stdio
-        # An MCP client inside the image launches the server's entry point over
-        # stdio and checks the tools it advertises.
-        run: |
-          docker run -i --rm --entrypoint python "$IMAGE" - <<'PY'
-          import asyncio, os, platform
-          from mcp import Client, StdioServerParameters
-
-          async def main():
-              # The SDK starts servers with a minimal environment; pass the
-              # image's (DATA_DIR=/data etc.) through.
-              server = StdioServerParameters(command="swissjobhunter-mcp", env=dict(os.environ))
-              async with Client(server) as client:
-                  tools = {t.name for t in (await client.list_tools()).tools}
-                  assert {"search_jobs", "match_jobs_to_cv", "get_job_details"} <= tools, tools
-                  print(platform.machine(), "tools:", sorted(tools))
-
-          asyncio.run(main())
-          PY
-
-      - name: Chromium starts
-        # The two JavaScript-rendered boards need the bundled browser.
-        run: |
-          docker run -i --rm --entrypoint python "$IMAGE" - <<'PY'
-          import asyncio
-          from playwright.async_api import async_playwright
-
-          async def main():
-              async with async_playwright() as pw:
-                  browser = await pw.chromium.launch()
-                  print("chromium", browser.version)
-                  await browser.close()
-
-          asyncio.run(main())
-          PY
+      - name: MCP handshake over stdio and Chromium start
+        run: docker run --rm -v "${{ github.workspace }}:/src:ro" --entrypoint python swissjobhunter-mcp:ci-${{ github.run_id }}-${{ github.run_attempt }} /src/ci/check_image.py
 
       - name: Remove CI image
         if: always()
-        run: docker image rm -f "$IMAGE" || true
+        continue-on-error: true
+        run: docker image rm -f swissjobhunter-mcp:ci-${{ github.run_id }}-${{ github.run_attempt }}

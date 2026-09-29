@@ -344,16 +344,21 @@ trying the tools by hand:
 
 [`ci.yml`](.github/workflows/ci.yml) runs on every push to `main` and every pull
 request, on a **self-hosted runner**. It lints and runs the offline tests inside
-`python:3.11-slim` and `python:3.12-slim` containers, builds the Docker image, checks
-that the server answers an MCP handshake over stdio, and checks that the bundled
-Chromium starts. Everything runs in containers, so the same workflow works on an
-**amd64 or arm64** runner and tests the runner's own architecture. The runner needs:
+`python:3.11-slim` and `python:3.12-slim` containers, builds the Docker image, and,
+from inside the image, checks that the server answers an MCP handshake over stdio
+and that the bundled Chromium starts.
 
-- Linux (amd64 or arm64) with Docker; the runner user must be able to run `docker`
-  without `sudo`
+Everything runs in Linux containers, and each step is a single plain `docker`
+command (the container-side logic lives in [`ci/`](ci)). The same workflow therefore
+works on a **Windows** runner (PowerShell, Docker Desktop with Linux containers) and on
+a **Linux or macOS** runner (bash), on **amd64 or arm64**, and tests the runner's own
+architecture. The runner needs:
+
+- Docker, usable by the runner's user (Docker Desktop on Windows/macOS)
 - Outbound HTTPS to GitHub, PyPI, Docker Hub and the Playwright CDN
 
-No Python is needed on the runner itself.
+No Python is needed on the runner itself. `.gitattributes` keeps LF line endings on
+Windows checkouts, which the container scripts need.
 
 Pull requests from forks are skipped, so outside code never runs on your machine.
 The live board checks ([`scraper-health.yml`](.github/workflows/scraper-health.yml))

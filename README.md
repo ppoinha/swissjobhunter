@@ -48,6 +48,18 @@ docker build -t swissjobhunter-mcp .
 
 The image (~2 GB) includes Chromium for the two JavaScript-rendered boards.
 
+**Prebuilt image.** Each release tag (`v*`) publishes a multi-architecture image
+(amd64 + arm64) to the GitHub Container Registry, via
+[`docker-publish.yml`](.github/workflows/docker-publish.yml). To use it instead of
+building, pull it and use its name wherever this README says `swissjobhunter-mcp`:
+
+```bash
+docker pull ghcr.io/ppoinha/swissjobhunter-mcp:latest
+```
+
+New GHCR packages are private by default: either make the package public (*package
+settings → Change visibility*) or `docker login ghcr.io` first.
+
 **Platforms.** The image builds natively on **x86-64 (amd64)** and **64-bit ARM
 (arm64 / aarch64)**: Apple Silicon Macs, Raspberry Pi 4/5 running a 64-bit OS
 (Raspberry Pi OS 64-bit, Ubuntu), AWS Graviton and similar. `docker build` picks the

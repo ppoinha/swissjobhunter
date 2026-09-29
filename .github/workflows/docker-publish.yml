@@ -53,16 +53,25 @@ jobs:
         # the log, and the default token expires when the job ends.
         run: docker login ghcr.io --username ${{ github.actor }} --password ${{ env.REGISTRY_TOKEN }}
 
-      - name: Create multi-platform builder (no-op if it already exists)
+      - name: Create multi-platform builder
         # The default Docker Desktop builder can't always build several
-        # platforms at once; a docker-container builder can.
+        # platforms at once; a docker-container builder can. It is removed at
+        # the end of every run so its build state never piles up on the
+        # runner's disk (fails harmlessly if a crashed run left one behind).
         continue-on-error: true
         run: docker buildx create --name sjh-multiarch --driver docker-container --bootstrap
 
       - name: Build and push (amd64 + arm64)
-        # The registry cache keeps rebuilds fast: unchanged layers (Python deps,
-        # Chromium) are reused instead of rebuilt under emulation.
-        run: docker buildx build --builder sjh-multiarch --platform linux/amd64,linux/arm64 --tag ${{ env.IMAGE }}:${{ env.TAG }} --tag ${{ env.IMAGE }}:${{ env.TAG2 }} --cache-from type=registry,ref=${{ env.IMAGE }}:buildcache --cache-to type=registry,ref=${{ env.IMAGE }}:buildcache,mode=max --push .
+        # Inline cache: the pushed image carries its own cache metadata, so the
+        # next build reuses unchanged layers (Python deps, Chromium) from
+        # :latest instead of rebuilding them under emulation, without
+        # exporting a second full copy of every layer as a separate cache.
+        run: docker buildx build --builder sjh-multiarch --platform linux/amd64,linux/arm64 --tag ${{ env.IMAGE }}:${{ env.TAG }} --tag ${{ env.IMAGE }}:${{ env.TAG2 }} --cache-from type=registry,ref=${{ env.IMAGE }}:latest --cache-to type=inline --push .
+
+      - name: Remove the builder and its build state
+        if: always()
+        continue-on-error: true
+        run: docker buildx rm sjh-multiarch
 
       - name: Log out of the registry
         if: always()

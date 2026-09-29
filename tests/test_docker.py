@@ -73,18 +73,23 @@ def test_publish_workflow_builds_amd64_and_arm64_on_main():
     workflow = yaml.safe_load(_read(".github/workflows/docker-publish.yml"))
     on = workflow[True]  # YAML 1.1 reads the `on:` key as True
     assert on["push"]["branches"] == ["main"] and "v*" in on["push"]["tags"]
-    build = next(s for s in workflow["jobs"]["publish"]["steps"]
-                 if s.get("uses", "").startswith("docker/build-push-action"))
-    assert build["with"]["platforms"] == "linux/amd64,linux/arm64"
-    assert build["with"]["push"] is True
+    job = workflow["jobs"]["publish"]
+    # Private repo: GitHub-hosted minutes are not available, use the own runner.
+    assert job["runs-on"] == "self-hosted"
+    build = next(s["run"] for s in job["steps"] if s.get("name", "").startswith("Build and push"))
+    assert "--platform linux/amd64,linux/arm64" in build and "--push" in build
 
 
 def _ci_run_commands() -> list[str]:
+    """Run commands of the workflows that execute on the self-hosted runner."""
     import yaml
 
-    workflow = yaml.safe_load(_read(".github/workflows/ci.yml"))
-    return [step["run"] for job in workflow["jobs"].values()
-            for step in job["steps"] if "run" in step]
+    commands = []
+    for name in ("ci.yml", "docker-publish.yml"):
+        workflow = yaml.safe_load(_read(f".github/workflows/{name}"))
+        commands += [step["run"] for job in workflow["jobs"].values()
+                     for step in job["steps"] if "run" in step]
+    return commands
 
 
 @pytest.mark.parametrize("bash_only", ["$PWD", "$IMAGE", "||", "&&", "<<", "\\\n", "$("])

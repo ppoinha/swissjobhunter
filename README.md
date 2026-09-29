@@ -45,8 +45,11 @@ Windows/macOS). There are two ways to get the image.
 **Option A: prebuilt image (recommended).** The
 [*Publish Docker Image*](.github/workflows/docker-publish.yml) workflow builds the
 image for amd64 and arm64 on every push to `main` (tag `:latest`) and on every
-release tag `v*` (tags `:1.2.3`, `:1.2`), and pushes it to the GitHub Container
-Registry:
+release tag `v*` (tag `:v1.2.3`), and pushes it to the GitHub Container Registry.
+It runs on the self-hosted runner, like CI. The first build takes around 20 minutes
+because arm64 is built under emulation; later builds reuse cached layers.
+
+To pull it:
 
 ```bash
 docker pull ghcr.io/ppoinha/swissjobhunter-mcp:latest

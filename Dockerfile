@@ -5,6 +5,11 @@
 # streamable HTTP. State lives in /data — mount a volume there.
 FROM python:3.12-slim
 
+# Links the published GHCR package to its repository (access + repo page).
+LABEL org.opencontainers.image.source="https://github.com/ppoinha/swissjobhunter" \
+      org.opencontainers.image.description="MCP server: search Swiss job boards and match jobs to your CV" \
+      org.opencontainers.image.licenses="AGPL-3.0-or-later"
+
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     PIP_NO_CACHE_DIR=1 \

@@ -4,9 +4,14 @@ name: Publish Docker Image
 # it to ghcr.io/<owner>/swissjobhunter-mcp, so `docker pull` / `docker compose
 # pull` get the right variant on a PC, an Apple Silicon Mac or a Raspberry Pi 4/5.
 #
-#   push to main       → :latest, :main, :sha-<commit>
-#   release tag v1.2.3 → :1.2.3, :1.2
-#   manual run         → same as the branch it is run on
+#   push to main      → :latest and :main-<run number>
+#   release tag v1.2.3 → :v1.2.3
+#   manual run        → same as the branch/tag it is run on
+#
+# Runs on the self-hosted runner (the repository is private, so GitHub-hosted
+# minutes are not used). Docker Desktop builds the arm64 variant under its
+# built-in emulation. Like ci.yml, every step is one plain `docker` command so
+# it works under PowerShell (Windows) and bash (Linux/macOS).
 on:
   push:
     branches: [main]
@@ -26,50 +31,34 @@ concurrency:
 
 jobs:
   publish:
-    name: Build & push to GHCR
-    # GitHub-hosted: the arm64 variant is built under QEMU emulation.
-    runs-on: ubuntu-latest
+    name: Build & push to GHCR (amd64 + arm64)
+    runs-on: self-hosted
     permissions:
       contents: read
       packages: write  # required to push to ghcr.io
+    env:
+      IMAGE: ghcr.io/${{ github.repository_owner }}/swissjobhunter-mcp
+      TAG: ${{ github.ref_type == 'tag' && github.ref_name || 'latest' }}
+      TAG2: ${{ github.ref_type == 'tag' && github.ref_name || format('main-{0}', github.run_number) }}
 
     steps:
       - uses: actions/checkout@v5
 
       - name: Log in to GitHub Container Registry
-        uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
+        run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
 
-      - name: Set up QEMU (arm64 emulation)
-        uses: docker/setup-qemu-action@v3
-        with:
-          platforms: arm64
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      - name: Extract image metadata
-        id: meta
-        uses: docker/metadata-action@v5
-        with:
-          images: ghcr.io/${{ github.repository_owner }}/swissjobhunter-mcp
-          tags: |
-            type=raw,value=latest,enable={{is_default_branch}}
-            type=ref,event=branch
-            type=sha,enable={{is_default_branch}}
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
+      - name: Create multi-platform builder (no-op if it already exists)
+        # The default Docker Desktop builder can't always build several
+        # platforms at once; a docker-container builder can.
+        continue-on-error: true
+        run: docker buildx create --name sjh-multiarch --driver docker-container --bootstrap
 
       - name: Build and push (amd64 + arm64)
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          platforms: linux/amd64,linux/arm64
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+        # The registry cache keeps rebuilds fast: unchanged layers (Python deps,
+        # Chromium) are reused instead of rebuilt under emulation.
+        run: docker buildx build --builder sjh-multiarch --platform linux/amd64,linux/arm64 --tag ${{ env.IMAGE }}:${{ env.TAG }} --tag ${{ env.IMAGE }}:${{ env.TAG2 }} --cache-from type=registry,ref=${{ env.IMAGE }}:buildcache --cache-to type=registry,ref=${{ env.IMAGE }}:buildcache,mode=max --push .
+
+      - name: Log out of the registry
+        if: always()
+        continue-on-error: true
+        run: docker logout ghcr.io

@@ -48,6 +48,20 @@ docker build -t swissjobhunter-mcp .
 
 The image (~2 GB) includes Chromium for the two JavaScript-rendered boards.
 
+**Platforms.** The image builds natively on **x86-64 (amd64)** and **64-bit ARM
+(arm64 / aarch64)**: Apple Silicon Macs, Raspberry Pi 4/5 running a 64-bit OS
+(Raspberry Pi OS 64-bit, Ubuntu), AWS Graviton and similar. `docker build` picks the
+machine's architecture automatically. To build for the other one, e.g. an arm64
+image on an x86 PC for a Raspberry Pi:
+
+```bash
+docker buildx build --platform linux/arm64 -t swissjobhunter-mcp:arm64 --load .
+```
+
+32-bit ARM (armv7, e.g. a Raspberry Pi on a 32-bit OS) is **not** supported:
+Playwright ships no Chromium or Python wheels for it. On a Raspberry Pi, give the
+container at least 1 GB of free RAM; headless Chromium is the heaviest part.
+
 Check that it starts (it waits silently on stdin; `Ctrl+C` to quit):
 
 ```bash
@@ -329,14 +343,17 @@ trying the tools by hand:
 ### Continuous integration
 
 [`ci.yml`](.github/workflows/ci.yml) runs on every push to `main` and every pull
-request, on a **self-hosted runner**. It lints, runs the offline tests on Python 3.11
-and 3.12, builds the Docker image, and checks that the container answers an MCP
-handshake over stdio. The runner needs:
+request, on a **self-hosted runner**. It lints and runs the offline tests inside
+`python:3.11-slim` and `python:3.12-slim` containers, builds the Docker image, checks
+that the server answers an MCP handshake over stdio, and checks that the bundled
+Chromium starts. Everything runs in containers, so the same workflow works on an
+**amd64 or arm64** runner and tests the runner's own architecture. The runner needs:
 
-- Linux x64 with Docker; the runner user must be able to run `docker` without `sudo`
-- `python3` with the `venv` module (`actions/setup-python` installs 3.11 and 3.12
-  into the runner's tool cache)
+- Linux (amd64 or arm64) with Docker; the runner user must be able to run `docker`
+  without `sudo`
 - Outbound HTTPS to GitHub, PyPI, Docker Hub and the Playwright CDN
+
+No Python is needed on the runner itself.
 
 Pull requests from forks are skipped, so outside code never runs on your machine.
 The live board checks ([`scraper-health.yml`](.github/workflows/scraper-health.yml))

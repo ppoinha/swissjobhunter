@@ -25,6 +25,7 @@ it uses the same job boards and scrapers.
 
 - [Quick start](#quick-start)
 - [Connecting Claude](#connecting-claude)
+- [Running it on another PC](#running-it-on-another-pc-eg-tvdesktop)
 - [How to use it](#how-to-use-it)
 - [Tools and prompts](#tools-and-prompts)
 - [Job boards](#job-boards)
@@ -38,7 +39,27 @@ it uses the same job boards and scrapers.
 
 ## Quick start
 
-Requirements: [Docker](https://docs.docker.com/get-docker/).
+Requirements: [Docker](https://docs.docker.com/get-docker/) (Docker Desktop on
+Windows/macOS). There are two ways to get the image.
+
+**Option A: prebuilt image (recommended).** The
+[*Publish Docker Image*](.github/workflows/docker-publish.yml) workflow builds the
+image for amd64 and arm64 on every push to `main` (tag `:latest`) and on every
+release tag `v*` (tags `:1.2.3`, `:1.2`), and pushes it to the GitHub Container
+Registry:
+
+```bash
+docker pull ghcr.io/ppoinha/swissjobhunter-mcp:latest
+docker tag ghcr.io/ppoinha/swissjobhunter-mcp:latest swissjobhunter-mcp   # short name used below
+```
+
+To update later, run the same two commands again (or `docker compose pull` in HTTP
+mode). New GHCR packages are private by default: either make the package public
+(GitHub → your profile → *Packages* → `swissjobhunter-mcp` → *Package settings* →
+*Change visibility*), or log in first with a personal access token that has the
+`read:packages` scope: `docker login ghcr.io -u <github-user>`.
+
+**Option B: build it yourself.**
 
 ```bash
 git clone https://github.com/ppoinha/swissjobhunter.git
@@ -47,18 +68,6 @@ docker build -t swissjobhunter-mcp .
 ```
 
 The image (~2 GB) includes Chromium for the two JavaScript-rendered boards.
-
-**Prebuilt image.** Each release tag (`v*`) publishes a multi-architecture image
-(amd64 + arm64) to the GitHub Container Registry, via
-[`docker-publish.yml`](.github/workflows/docker-publish.yml). To use it instead of
-building, pull it and use its name wherever this README says `swissjobhunter-mcp`:
-
-```bash
-docker pull ghcr.io/ppoinha/swissjobhunter-mcp:latest
-```
-
-New GHCR packages are private by default: either make the package public (*package
-settings → Change visibility*) or `docker login ghcr.io` first.
 
 **Platforms.** The image builds natively on **x86-64 (amd64)** and **64-bit ARM
 (arm64 / aarch64)**: Apple Silicon Macs, Raspberry Pi 4/5 running a 64-bit OS
@@ -85,7 +94,7 @@ Then connect a client as described below. The server runs in one of two modes:
 | Mode | When | How the client reaches it |
 |---|---|---|
 | **stdio** (default) | Claude Desktop / Claude Code on the same machine | The client starts `docker run -i …` itself, one container per session |
-| **streamable HTTP** | A long-running server, or several clients | `docker compose up -d` → `http://localhost:8000/mcp` |
+| **streamable HTTP** | A long-running server, another PC on your network, or several clients | `docker compose up -d` → `http://<host>:8000/mcp` |
 
 Both modes use the same named volume `swissjobhunter-data`, so jobs and CVs are shared.
 
@@ -129,14 +138,125 @@ claude mcp add swiss-job-hunter -- docker run -i --rm -v swissjobhunter-data:/da
 claude mcp add --transport http swiss-job-hunter http://localhost:8000/mcp
 ```
 
-### Any client over HTTP
+### HTTP server on this machine (docker compose)
+
+[`docker-compose.yml`](docker-compose.yml) runs the prebuilt image as a long-running
+HTTP server. Copy [`docker-compose.yml`](docker-compose.yml) and
+[`.env.example`](.env.example) (renamed to `.env`) into a folder, or use the cloned
+repo, then:
 
 ```bash
-docker compose up -d --build        # serves http://localhost:8000/mcp
+docker compose pull      # fetch / update ghcr.io/ppoinha/swissjobhunter-mcp:latest
+docker compose up -d     # serves http://localhost:8000/mcp
 ```
 
-The compose file publishes the port on **127.0.0.1 only**, because the server has no
-authentication (see [considerations](#limits-and-considerations)).
+By default the port is published on **127.0.0.1 only**. To use an image you built
+yourself, set `SJH_IMAGE=swissjobhunter-mcp` in `.env`.
+
+---
+
+## Running it on another PC (e.g. `tvdesktop`)
+
+You can run the server on another machine on your network, such as an always-on PC
+reachable as `\\tvdesktop`, and use it from Claude on your own PC. What changes:
+
+- The server runs in **HTTP mode** on that PC (via docker compose), not per-session
+  via `docker run -i`. Your jobs and CVs live in *that* PC's Docker volume.
+- Your own PC needs **no Docker**. Claude connects over the network to
+  `http://tvdesktop:8000/mcp`.
+- The port must be **reachable on the network**, and it must be **protected with a
+  token**, because anyone on the network could otherwise read your saved CV.
+
+### 1. On `tvdesktop` (the server)
+
+1. Install Docker Desktop and enable *Settings → General → Start Docker Desktop when
+   you sign in*, so the server comes back after a reboot (compose restarts the
+   container automatically).
+2. Create a folder (e.g. `C:\swissjobhunter`) containing
+   [`docker-compose.yml`](docker-compose.yml) and a `.env` file:
+
+   ```ini
+   # .env
+   MCP_BIND=0.0.0.0
+   MCP_AUTH_TOKEN=<a long random string>
+   ```
+
+   Generate a token in PowerShell with
+   `-join ((1..40) | % { [char[]]'abcdefghijkmnpqrstuvwxyz23456789' | Get-Random })`.
+3. Start it:
+
+   ```powershell
+   cd C:\swissjobhunter
+   docker compose pull
+   docker compose up -d
+   docker compose logs      # should end with "Uvicorn running on http://0.0.0.0:8000"
+   ```
+
+4. Allow the port through Windows Firewall, for private networks only. Run this in
+   an administrator PowerShell:
+
+   ```powershell
+   New-NetFirewallRule -DisplayName "Swiss Job Hunter MCP" -Direction Inbound `
+     -Protocol TCP -LocalPort 8000 -Action Allow -Profile Private
+   ```
+
+   Also check that the network is set to *Private* (*Settings → Network & internet →
+   your connection → Network profile type*).
+
+### 2. On your PC (the client)
+
+Check that the name resolves: `ping tvdesktop`. If it doesn't, use the server's IP
+address (`ipconfig` on tvdesktop) instead of `tvdesktop` below. It is worth giving
+that PC a fixed address (a DHCP reservation in your router).
+
+**Claude Code** connects to HTTP servers directly:
+
+```bash
+claude mcp add --transport http swiss-job-hunter http://tvdesktop:8000/mcp \
+  --header "Authorization: Bearer <your token>"
+```
+
+**Claude Desktop**'s config file only launches local programs, so it connects
+through [`mcp-remote`](https://www.npmjs.com/package/mcp-remote), a small bridge
+that runs locally and forwards to the network server. It needs
+[Node.js](https://nodejs.org) (LTS) installed on your PC. Replace the stdio entry
+in `claude_desktop_config.json` with:
+
+```json
+{
+  "mcpServers": {
+    "swiss-job-hunter": {
+      "command": "npx",
+      "args": [
+        "-y", "mcp-remote", "http://tvdesktop:8000/mcp",
+        "--allow-http",
+        "--header", "Authorization:${AUTH_HEADER}"
+      ],
+      "env": { "AUTH_HEADER": "Bearer <your token>" }
+    }
+  }
+}
+```
+
+- `--allow-http` is needed because the connection is plain HTTP inside your home
+  network.
+- The token goes in `env` because arguments containing spaces are unreliable on
+  Windows.
+- If Claude Desktop can't find `npx`, use `"command": "cmd"` with
+  `"args": ["/c", "npx", "-y", "mcp-remote", …]`.
+
+Claude Desktop's *Settings → Connectors → Add custom connector* screen is meant for
+servers reachable from the internet over HTTPS, so use the bridge for a LAN-only
+server like this.
+
+**Checking the connection.** `curl.exe http://tvdesktop:8000/mcp` from your PC should
+answer `401 unauthorized`. That means the server is reachable and the token check
+is working. A timeout means the firewall or the name is the problem.
+
+**Not on the network?** This setup only works at home. To reach it from outside,
+put both machines on a private network such as [Tailscale](https://tailscale.com)
+and use the tailnet name instead of `tvdesktop`. Don't forward the port on your
+router.
 
 ---
 
@@ -265,7 +385,11 @@ All settings are environment variables and all are optional. See [`.env.example`
 | `DATA_DIR` | `/data` (image) | Where the database and CVs live |
 | `DATABASE_URL` | *(sqlite in `DATA_DIR`)* | Any SQLAlchemy URL |
 | `MCP_TRANSPORT` | `stdio` | `stdio` or `streamable-http` |
-| `MCP_HOST` / `MCP_PORT` | `0.0.0.0` / `8000` (image) | HTTP listen address |
+| `MCP_HOST` / `MCP_PORT` | `0.0.0.0` / `8000` (image) | HTTP listen address inside the container |
+| `MCP_AUTH_TOKEN` | *(empty)* | HTTP mode: clients must send `Authorization: Bearer <token>`. Set it whenever other machines can reach the port |
+| `MCP_BIND` | `127.0.0.1` | *docker compose only:* host interface for the port; `0.0.0.0` = your whole network |
+| `MCP_PUBLISHED_PORT` | `8000` | *docker compose only:* host port |
+| `SJH_IMAGE` | `ghcr.io/ppoinha/swissjobhunter-mcp:latest` | *docker compose only:* image to run |
 | `LOG_LEVEL` | `INFO` | Logs go to stderr (`docker logs` in HTTP mode) |
 
 **Time budget.** MCP clients abort tool calls that take too long (the MCP SDKs'
@@ -321,9 +445,11 @@ UID 1000, so that folder must be writable by UID 1000.
   Engineering AG" vs "Zühlke Group") is kept twice. The original project's
   embedding-based semantic dedup was dropped: it pulled in PyTorch (several GB) for a
   small gain, and Claude can spot such duplicates itself.
-- **No authentication in HTTP mode.** Anyone who can reach the port can read your
-  stored CVs and jobs. Keep it bound to `127.0.0.1` (as the compose file does), or put
-  it behind an authenticating reverse proxy or a private network such as Tailscale.
+- **Protect HTTP mode with a token.** Without `MCP_AUTH_TOKEN`, anyone who can reach
+  the port can read your stored CVs and jobs (the server logs a warning). The token
+  is sent in plain text over HTTP, which is fine inside your home network but not
+  across the internet: never forward the port on your router; use a private network
+  such as Tailscale instead.
 - **Privacy.** Your CV stays in the local volume. It reaches Claude only when a tool
   returns it, as with anything else you share in the conversation.
 - **Licence.** AGPL-3.0, inherited from the original project. If you run a modified

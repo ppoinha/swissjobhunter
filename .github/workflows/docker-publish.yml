@@ -1,13 +1,28 @@
 name: Publish Docker Image
 
-# Triggers on every release tag (v1.0.0, v1.1.0, …).
-# Publishes one multi-architecture image — linux/amd64 and linux/arm64 — so
-# `docker pull` picks the right one on a PC, an Apple Silicon Mac or a
-# Raspberry Pi 4/5 (64-bit OS).
+# Builds one multi-architecture image — linux/amd64 and linux/arm64 — and pushes
+# it to ghcr.io/<owner>/swissjobhunter-mcp, so `docker pull` / `docker compose
+# pull` get the right variant on a PC, an Apple Silicon Mac or a Raspberry Pi 4/5.
+#
+#   push to main       → :latest, :main, :sha-<commit>
+#   release tag v1.2.3 → :1.2.3, :1.2
+#   manual run         → same as the branch it is run on
 on:
   push:
-    tags:
-      - "v*"
+    branches: [main]
+    tags: ["v*"]
+    # Changes that cannot affect the image don't rebuild it (tags always build).
+    paths-ignore:
+      - "**.md"
+      - "tests/**"
+      - "ci/**"
+      - ".github/workflows/ci.yml"
+      - ".github/workflows/scraper-health.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: publish-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   publish:
@@ -42,9 +57,11 @@ jobs:
         with:
           images: ghcr.io/${{ github.repository_owner }}/swissjobhunter-mcp
           tags: |
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=ref,event=branch
+            type=sha,enable={{is_default_branch}}
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
-            type=raw,value=latest
 
       - name: Build and push (amd64 + arm64)
         uses: docker/build-push-action@v6

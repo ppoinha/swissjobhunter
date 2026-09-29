@@ -52,6 +52,10 @@ class Settings(BaseSettings):
     mcp_transport: Literal["stdio", "streamable-http"] = "stdio"
     mcp_host: str = "127.0.0.1"
     mcp_port: int = 8000
+    # Shared secret for streamable-http: clients must send
+    # "Authorization: Bearer <token>". Set it whenever the port is reachable
+    # from other machines. Empty = no authentication.
+    mcp_auth_token: str = ""
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
 
     @property

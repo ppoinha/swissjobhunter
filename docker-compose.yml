@@ -1,23 +1,29 @@
-# Swiss Job Hunter MCP server — long-running HTTP mode.
+# Swiss Job Hunter MCP server — long-running HTTP mode, using the image that
+# the "Publish Docker Image" workflow pushes to GitHub Container Registry.
 #
-#   docker compose up -d --build
-#   → MCP endpoint: http://localhost:8000/mcp
+#   docker compose pull       # fetch / update the image
+#   docker compose up -d      # MCP endpoint: http://<this machine>:8000/mcp
+#
+# Configure it in a .env file next to this one (see .env.example):
+#   MCP_AUTH_TOKEN  shared secret clients must send — required once reachable
+#                   from other machines
+#   MCP_BIND        127.0.0.1 (default) = this machine only;
+#                   0.0.0.0 = reachable on your network, e.g. http://tvdesktop:8000/mcp
+#   SJH_IMAGE       image to run; set to swissjobhunter-mcp to use a local build
 #
 # For stdio mode (Claude Desktop launching the container itself) you don't need
 # compose — see README.md. Both modes share the same named data volume.
 
 services:
   swissjobhunter:
-    build: .
-    image: swissjobhunter-mcp
+    image: ${SJH_IMAGE:-ghcr.io/ppoinha/swissjobhunter-mcp:latest}
     environment:
       MCP_TRANSPORT: streamable-http
     env_file:
       - path: .env
         required: false
     ports:
-      # Bound to localhost only: the server has no authentication.
-      - "127.0.0.1:8000:8000"
+      - "${MCP_BIND:-127.0.0.1}:${MCP_PUBLISHED_PORT:-8000}:8000"
     volumes:
       - swissjobhunter-data:/data
     restart: unless-stopped

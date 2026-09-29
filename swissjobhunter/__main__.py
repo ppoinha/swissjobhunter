@@ -3,7 +3,7 @@ Entry point: `swissjobhunter-mcp` or `python -m swissjobhunter`.
 
 The transport comes from MCP_TRANSPORT: "stdio" (default — the client launches
 this process, e.g. via `docker run -i`) or "streamable-http" (serves
-http://MCP_HOST:MCP_PORT/mcp).
+http://MCP_HOST:MCP_PORT/mcp, protected by MCP_AUTH_TOKEN when set).
 """
 from __future__ import annotations
 
@@ -29,7 +29,12 @@ def main() -> None:
     from .server import mcp
 
     if settings.mcp_transport == "streamable-http":
-        mcp.run("streamable-http", host=settings.mcp_host, port=settings.mcp_port)
+        import uvicorn
+
+        from .http import build_http_app
+
+        uvicorn.run(build_http_app(mcp), host=settings.mcp_host, port=settings.mcp_port,
+                    log_level=settings.log_level.lower())
     else:
         mcp.run("stdio")
 

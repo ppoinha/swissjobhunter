@@ -55,11 +55,28 @@ def test_dockerignore_excludes_secrets_and_state(pattern):
     assert pattern in lines
 
 
-def test_http_port_is_published_on_localhost_only():
-    """The server has no auth, so compose must not expose it on all interfaces."""
+def test_compose_pulls_the_published_image():
     compose = _read("docker-compose.yml")
-    assert '"127.0.0.1:8000:8000"' in compose
+    assert "image: ${SJH_IMAGE:-ghcr.io/ppoinha/swissjobhunter-mcp:latest}" in compose
+    assert "build:" not in compose
     assert "MCP_TRANSPORT: streamable-http" in compose
+
+
+def test_compose_publishes_on_localhost_unless_told_otherwise():
+    """Reaching the server from the network must be an explicit MCP_BIND=0.0.0.0."""
+    assert '"${MCP_BIND:-127.0.0.1}:${MCP_PUBLISHED_PORT:-8000}:8000"' in _read("docker-compose.yml")
+
+
+def test_publish_workflow_builds_amd64_and_arm64_on_main():
+    import yaml
+
+    workflow = yaml.safe_load(_read(".github/workflows/docker-publish.yml"))
+    on = workflow[True]  # YAML 1.1 reads the `on:` key as True
+    assert on["push"]["branches"] == ["main"] and "v*" in on["push"]["tags"]
+    build = next(s for s in workflow["jobs"]["publish"]["steps"]
+                 if s.get("uses", "").startswith("docker/build-push-action"))
+    assert build["with"]["platforms"] == "linux/amd64,linux/arm64"
+    assert build["with"]["push"] is True
 
 
 def _ci_run_commands() -> list[str]:

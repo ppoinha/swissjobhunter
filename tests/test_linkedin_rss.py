@@ -1,7 +1,7 @@
 """Tests for LinkedIn scraper (guest HTML API) — no network calls."""
-import pytest
 from bs4 import BeautifulSoup
-from scrapers.linkedin_rss import LinkedInRssScraper
+
+from swissjobhunter.scrapers.linkedin_rss import LinkedInRssScraper
 
 # Minimal card matching the selectors used in _parse_card
 _CARD_FULL = """<li>

@@ -27,10 +27,6 @@ data/
 playwright-report/
 test-results/
 
-# Node
-ui/node_modules/
-ui/dist/
-
 # OS
 .DS_Store
 Thumbs.db

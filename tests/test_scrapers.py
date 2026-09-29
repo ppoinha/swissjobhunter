@@ -1,7 +1,8 @@
 """Tests for scrapers — uses mocked HTTP responses."""
 import json
-import pytest
 from unittest.mock import AsyncMock, MagicMock
+
+import pytest
 
 _UUID_A = "550e8400-e29b-41d4-a716-446655440000"
 _UUID_B = "6ba7b810-9dad-11d1-80b4-00c04fd430c8"
@@ -59,7 +60,7 @@ def _jobs_ch_page(*ids: str) -> str:
 
 @pytest.mark.asyncio
 async def test_jobs_ch_scraper_parse():
-    from scrapers.jobs_ch import JobsChScraper
+    from swissjobhunter.scrapers.jobs_ch import JobsChScraper
 
     jobs = JobsChScraper()._parse_search_page(_jobs_ch_page(_UUID_A))
     assert len(jobs) == 1
@@ -80,7 +81,7 @@ async def test_jobs_ch_scraper_parse():
 
 @pytest.mark.asyncio
 async def test_jobs_ch_falls_back_to_json_ld_locality_without_a_card():
-    from scrapers.jobs_ch import JobsChScraper
+    from swissjobhunter.scrapers.jobs_ch import JobsChScraper
 
     html = _jobs_ch_page(_UUID_A, _UUID_B)
     # Strip the second hit's card, keeping its JSON-LD entry.
@@ -97,7 +98,7 @@ async def test_jobs_ch_falls_back_to_json_ld_locality_without_a_card():
 @pytest.mark.asyncio
 async def test_jobs_ch_missing_itemlist_is_an_error_not_an_empty_result():
     """A page without the ItemList means the markup moved — never "0 jobs"."""
-    from scrapers.jobs_ch import JobsChScraper
+    from swissjobhunter.scrapers.jobs_ch import JobsChScraper
 
     with pytest.raises(ValueError):
         JobsChScraper()._parse_search_page("<html><body>redesigned</body></html>")
@@ -109,7 +110,7 @@ async def test_jobs_ch_stops_when_the_site_wraps_back_to_page_one():
     Past the last page jobs.ch silently re-serves page 1 with HTTP 200, so the
     scraper must stop on repeated ids instead of looping to max_pages.
     """
-    from scrapers.jobs_ch import _PAGE_SIZE, JobsChScraper
+    from swissjobhunter.scrapers.jobs_ch import _PAGE_SIZE, JobsChScraper
 
     scraper = JobsChScraper()
     # A *full* page, so the short-page check cannot end the run early — only
@@ -131,7 +132,7 @@ async def test_jobs_ch_stops_when_the_site_wraps_back_to_page_one():
 
 @pytest.mark.asyncio
 async def test_jobs_ch_detail_404_reports_an_expired_vacancy():
-    from scrapers.jobs_ch import JobsChScraper
+    from swissjobhunter.scrapers.jobs_ch import JobsChScraper
 
     scraper = JobsChScraper()
 
@@ -145,7 +146,7 @@ async def test_jobs_ch_detail_404_reports_an_expired_vacancy():
 
 @pytest.mark.asyncio
 async def test_jobup_ch_scraper_parse():
-    from scrapers.jobup_ch import JobupChScraper
+    from swissjobhunter.scrapers.jobup_ch import JobupChScraper
 
     doc = {
         "id": "99",
@@ -170,7 +171,7 @@ async def test_jobup_ch_scraper_parse():
 
 
 def _scraper():
-    from scrapers.base import BaseScraper, ScrapedJob
+    from swissjobhunter.scrapers.base import BaseScraper, ScrapedJob
 
     class _Dummy(BaseScraper):
         source_name = "dummy.ch"
@@ -183,22 +184,22 @@ def _scraper():
 
 def test_page_error_raises_when_the_source_produced_nothing():
     """Zero jobs plus an error is a broken source, not an empty search."""
-    from scrapers.base import ScraperError
+    from swissjobhunter.scrapers.base import ScraperError
 
     with pytest.raises(ScraperError, match="dummy.ch"):
         _scraper()._page_error(page=1, exc=RuntimeError("410 Gone"), yielded=0)
 
 
-def test_page_error_only_logs_once_some_jobs_are_through(capsys):
+def test_page_error_only_logs_once_some_jobs_are_through(caplog):
     """A later page failing is a truncated run — keep what we have."""
     _scraper()._page_error(page=4, exc=RuntimeError("timeout"), yielded=60)
-    assert "after 60 jobs" in capsys.readouterr().out
+    assert "after 60 jobs" in caplog.text
 
 
 @pytest.mark.asyncio
 async def test_fetch_does_not_retry_a_permanent_status():
     """410 will never recover; retrying it just burns polite-delay seconds."""
-    from scrapers.base import PermanentHTTPError
+    from swissjobhunter.scrapers.base import PermanentHTTPError
 
     scraper = _scraper()
     calls = []
@@ -252,3 +253,153 @@ async def test_fetch_still_retries_a_transient_status():
     with pytest.raises(httpx.HTTPStatusError):
         await scraper._fetch("https://example.ch/flaky")
     assert len(calls) == 3
+
+
+# ── search parameters the boards actually honour ─────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_jobup_ch_sends_the_keyword_as_query():
+    """The API ignores `term` and would return every open job in Switzerland."""
+    from swissjobhunter.scrapers.jobup_ch import JobupChScraper
+
+    scraper = JobupChScraper()
+    urls = []
+
+    async def fake_fetch(url, **kwargs):
+        urls.append(url)
+        return MagicMock(json=lambda: {"documents": [], "numPages": 0})
+
+    scraper._fetch = fake_fetch  # type: ignore[assignment]
+    assert [j async for j in scraper.scrape("data scientist", "Genève", 1)] == []
+    assert "query=data+scientist" in urls[0]
+    assert "term=" not in urls[0]
+    assert "location=Gen%C3%A8ve" in urls[0]
+
+
+@pytest.mark.asyncio
+async def test_michael_page_sends_the_keyword_as_search():
+    from swissjobhunter.scrapers.michael_page import MichaelPageScraper
+
+    scraper = MichaelPageScraper()
+    urls = []
+
+    async def fake_fetch(url, **kwargs):
+        urls.append(url)
+        return MagicMock(text="<html></html>")
+
+    scraper._fetch = fake_fetch  # type: ignore[assignment]
+    assert [j async for j in scraper.scrape("finance", "Zürich", 1)] == []
+    assert urls == ["https://www.michaelpage.ch/jobs?search=finance&location=Z%C3%BCrich"]
+
+
+@pytest.mark.parametrize(
+    "location, slug",
+    [("Zürich", "zurich"), ("Genève", "geneva"), ("St. Gallen", "st-gallen"),
+     ("Zürich, ZH", "zurich"), ("Switzerland", ""), ("", "")],
+)
+def test_jobscout24_city_slugs(location, slug):
+    from swissjobhunter.scrapers.jobscout24 import _city_slug
+
+    assert _city_slug(location) == slug
+
+
+def test_jobscout24_search_urls_put_keyword_and_city_in_the_path():
+    from swissjobhunter.scrapers.jobscout24 import _search_url
+
+    assert _search_url("Data Engineer", "zurich", 1) == (
+        "https://www.jobscout24.ch/en/jobs-in-zurich/data%20engineer/"
+    )
+    assert _search_url("data engineer", "", 3) == (
+        "https://www.jobscout24.ch/en/jobs/data%20engineer/?p=3"
+    )
+
+
+def _js24_search_page(uuids, next_page=None):
+    links = "".join(f'<a href="/en/job/{u}/">job</a>' for u in uuids)
+    more = f'<a href="/en/jobs/x/?p={next_page}">next</a>' if next_page else ""
+    return f"<html><body>{links}{more}</body></html>"
+
+
+@pytest.mark.asyncio
+async def test_jobscout24_falls_back_to_all_switzerland_for_an_unknown_city():
+    from swissjobhunter.scrapers.base import ScrapedJob
+    from swissjobhunter.scrapers.jobscout24 import JobScout24Scraper
+
+    scraper = JobScout24Scraper()
+    urls = []
+
+    async def fake_fetch(url, **kwargs):
+        urls.append(url)
+        if "jobs-in-" in url:
+            return MagicMock(status_code=404, text="")
+        return MagicMock(status_code=200, text=_js24_search_page([_UUID_A]))
+
+    async def fake_detail(url, uuid):
+        return ScrapedJob("Dev", "Acme", "Bern", "desc", url, "jobscout24.ch", source_job_id=uuid)
+
+    scraper._fetch = fake_fetch  # type: ignore[assignment]
+    scraper._fetch_detail = fake_detail  # type: ignore[assignment]
+    jobs = [j async for j in scraper.scrape("developer", "Neuchâtel", 1)]
+
+    assert urls == [
+        "https://www.jobscout24.ch/en/jobs-in-neuchatel/developer/",
+        "https://www.jobscout24.ch/en/jobs/developer/",
+    ]
+    assert [j.source_job_id for j in jobs] == [_UUID_A]
+
+
+@pytest.mark.asyncio
+async def test_jobscout24_follows_p_pagination_and_stops_at_the_last_page():
+    from swissjobhunter.scrapers.base import ScrapedJob
+    from swissjobhunter.scrapers.jobscout24 import JobScout24Scraper
+
+    scraper = JobScout24Scraper()
+    pages = {
+        "https://www.jobscout24.ch/en/jobs-in-zurich/developer/":
+            _js24_search_page([_UUID_A], next_page=2),
+        "https://www.jobscout24.ch/en/jobs-in-zurich/developer/?p=2":
+            _js24_search_page([_UUID_B]),
+    }
+    urls = []
+
+    async def fake_fetch(url, **kwargs):
+        urls.append(url)
+        return MagicMock(status_code=200, text=pages[url])
+
+    async def fake_detail(url, uuid):
+        return ScrapedJob("Dev", "Acme", "Zürich", "desc", url, "jobscout24.ch", source_job_id=uuid)
+
+    scraper._fetch = fake_fetch  # type: ignore[assignment]
+    scraper._fetch_detail = fake_detail  # type: ignore[assignment]
+    jobs = [j async for j in scraper.scrape("developer", "Zürich", 5)]
+
+    assert [j.source_job_id for j in jobs] == [_UUID_A, _UUID_B]
+    assert len(urls) == 2  # page 2 has no link to p=3, so no third request
+
+
+@pytest.mark.asyncio
+async def test_fetch_stops_at_once_when_cancelled():
+    """
+    Cancellation (the search time budget running out) must not be retried:
+    tenacity sees CancelledError as just another failure, and retrying it
+    kept a "stopped" source running for another ~30 s.
+    """
+    import asyncio
+
+    scraper = _scraper()
+    calls = []
+
+    async def hanging_get(url, **kwargs):
+        calls.append(url)
+        await asyncio.sleep(60)
+
+    scraper._get_client = AsyncMock(return_value=MagicMock(get=hanging_get))
+    scraper._polite_delay = AsyncMock()
+
+    task = asyncio.create_task(scraper._fetch("https://example.ch/slow"))
+    await asyncio.sleep(0.05)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(task, timeout=1)
+    assert len(calls) == 1

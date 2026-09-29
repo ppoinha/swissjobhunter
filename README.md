@@ -1,448 +1,359 @@
-<div align="center">
+# 🇨🇭 Swiss Job Hunter — MCP server
 
-# 🇨🇭 Swiss Job Hunter
+An [MCP](https://modelcontextprotocol.io) server that lets Claude **search Swiss job
+boards live, keep the results in a local database, and match them against your CV**.
 
-**Automated job search, scoring, and application tracking — built for Switzerland, adaptable to any country**
+Ask Claude things like:
 
-[![Hosted](https://img.shields.io/badge/hosted-eurojobhunter.com-2e7d52)](https://eurojobhunter.com)
-[![Python](https://img.shields.io/badge/python-3.11+-blue.svg)](https://www.python.org)
-[![License: AGPL-3.0](https://img.shields.io/badge/License-AGPL--3.0-blue.svg)](LICENSE)
+> *"Find data engineering jobs in Zürich posted this week and rank them against my CV"* (with your CV attached)
+>
+> *"Which of the jobs you found need French? Drop those and show me the top 5 with links."*
+>
+> *"Tailor my CV for job 42 and draft a cover letter in German."*
 
-[Features](#features) · [Quick Start](#quick-start) · [UI](#ui) · [Multi-Direction](#multi-direction-search) · [Architecture](#architecture) · [Use it anywhere](#use-it-anywhere) · [🚀 Try it hosted, free](https://eurojobhunter.com)
+Claude calls the server's tools to scrape the boards, fetch full job descriptions,
+score them against your CV, and remember its own assessments. **No LLM API key is
+needed**: the server does the scraping, storage and fast keyword matching, and Claude
+does the reasoning.
 
-<video src="https://github.com/user-attachments/assets/7931b4e7-3125-4bed-aeba-bbb13644e31e" controls width="100%"></video>
-
-</div>
-
----
-
-## Why
-
-Job searching in Switzerland is fragmented — the same listing appears on jobs.ch, LinkedIn, JobScout24, and several other platforms simultaneously. You end up manually deduplicating, copy-pasting cover letters, and losing track of what you applied to.
-
-Swiss Job Hunter automates the boring parts:
-- Scrapes 8 Swiss job boards and deduplicates across sources
-- Scores each job against your CV (fast keyword match + LLM deep analysis)
-- Generates tailored cover letters via Claude / DeepSeek / OpenRouter
-- Tracks every application with a Kanban board and event timeline
-- Supports multiple job directions (e.g. Agent Engineer + Perception Engineer) with separate CVs
+Based on [Donvink/swiss-job-hunter](https://github.com/Donvink/swiss-job-hunter) (AGPL-3.0);
+it uses the same job boards and scrapers.
 
 ---
 
-## Roadmap & Feedback
+## Contents
 
-### 🚀 Latest
-
-- **Jul 2026** — 🚀 **[eurojobhunter.com](https://eurojobhunter.com) is live** — the hosted version of this project, no Docker, no API keys, 100% free to use (scan, score, triage, track, get notified)
-- **Jul 2026** — Guided onboarding, daily automated scans, and Telegram/email alerts the moment a strong match appears
-- **Jun 2026** — Multi-user scheduler and AES-encrypted CV storage shipped, laying the groundwork for the hosted version
-
-### 🔭 What's next
-
-- Richer interview management — resume versioning, interview-stage tracking, and post-interview retrospectives, on top of the existing application tracker
-- More European job boards beyond Switzerland (DACH + EU expansion)
-
-👉 **[Share feedback — help shape what gets built next](https://tally.so/r/0QG5L0)**
+- [Quick start](#quick-start)
+- [Connecting Claude](#connecting-claude)
+- [How to use it](#how-to-use-it)
+- [Tools and prompts](#tools-and-prompts)
+- [Job boards](#job-boards)
+- [How CV matching works](#how-cv-matching-works)
+- [Configuration](#configuration)
+- [Data and persistence](#data-and-persistence)
+- [Limits and considerations](#limits-and-considerations)
+- [Development](#development)
 
 ---
 
-## Use it anywhere
+## Quick start
 
-Despite the name, the architecture is **country-agnostic**. The scrapers are the only Switzerland-specific layer — everything else (dedup, LLM scoring, CV tailoring, cover letters, Kanban tracker) works unchanged for any job market.
-
-To adapt it for your country:
-
-1. **Add scrapers** for local boards — see [Adapting to Your Country](#adapting-to-your-country)
-2. **Update the source list** in `ui/src/App.jsx` (`SOURCES` constant)
-3. **Drop in your CV** as `data/cv.txt` (or `data/cv_{direction}.txt` for multiple roles)
-
-That's it. Contributions of new country scrapers are very welcome — open a PR!
-
-> **Germany?** A hosted version targeting DACH + EU job boards is live: [EuroJobHunter](https://eurojobhunter.com)
-
----
-
-## Features
-
-| | Feature |
-|---|---|
-| ⬇ | **Multi-source scraping** — 8 Swiss job boards, httpx + Playwright; search Switzerland-wide or by city |
-| 🔁 | **Smart deduplication** — SHA-256 exact match + MiniLM semantic similarity |
-| 📄 | **Full JD enrichment** — fetches complete descriptions beyond preview snippets |
-| ⭐ | **CV matching** — two-stage scoring: dynamic keyword pre-filter (LLM-extracted from CV, cached) then full LLM deep analysis; irrelevant jobs are archived before consuming tokens |
-| 🎯 | **Direction tagging** — auto-detected from `data/cv_*.txt` files; each direction uses its own CV and keyword cache |
-| ⚡ | **Keyword presets** — one-click preset groups per direction (e.g. PERCEPTION loads `computer vision engineer`, `ADAS engineer`, `sensor fusion engineer`, etc.) |
-| 🔖 | **Batch keyword search** — tag-based input; type a keyword and press Enter or comma to add, Backspace to remove; all keywords searched in sequence across selected sources |
-| 🚀 | **One-click pipeline** — SEARCH + ENRICH + SCORE chains all three steps automatically, with LinkedIn cooldown between keywords |
-| 🏢 | **Company lookup** — LLM-generated company summaries, cached per company |
-| 📝 | **CV tailoring** — per-JD rewrite suggestions with ATS keyword gap analysis; heuristic JD section extraction strips boilerplate before passing to LLM |
-| ✍ | **Cover letter generation** — personalized EN/DE letters via Claude API |
-| 🌐 | **Description translation** — translate JDs to English on demand |
-| 📋 | **Kanban tracker** — NEW → Viewed → Considering → Applied → Interview → Offer |
-| 🕐 | **Timeline** — per-job event log (recruiter calls, interviews, offers, rejections) |
-| ★ | **Star rating** — manual 1–5 star interest rating per job, filterable in the board |
-| 🔢 | **Score threshold filter** — show and count only jobs at or above a match-score percentage |
-| 🗑 | **Bulk purge** — preview and delete low-scoring jobs by threshold |
-| ⌨ | **CLI** — full terminal interface for power users |
-
----
-
-## Quick Start
-
-### Prerequisites
-- Python 3.11+
-- Node.js 18+
-- At least one LLM API key: [Anthropic](https://console.anthropic.com), [DeepSeek](https://platform.deepseek.com), or [OpenRouter](https://openrouter.ai/keys)
-- Or use Ollama!
-
-### 1. Clone & install
+Requirements: [Docker](https://docs.docker.com/get-docker/).
 
 ```bash
-git clone https://github.com/Donvink/swiss-job-hunter.git
-cd swiss-job-hunter
+git clone https://github.com/ppoinha/swissjobhunter.git
+cd swissjobhunter
+docker build -t swissjobhunter-mcp .
+```
 
-pip install -r requirements.txt
+The image (~2 GB) includes Chromium for the two JavaScript-rendered boards.
+
+Check that it starts (it waits silently on stdin; `Ctrl+C` to quit):
+
+```bash
+docker run -i --rm -v swissjobhunter-data:/data swissjobhunter-mcp
+```
+
+Then connect a client as described below. The server runs in one of two modes:
+
+| Mode | When | How the client reaches it |
+|---|---|---|
+| **stdio** (default) | Claude Desktop / Claude Code on the same machine | The client starts `docker run -i …` itself, one container per session |
+| **streamable HTTP** | A long-running server, or several clients | `docker compose up -d` → `http://localhost:8000/mcp` |
+
+Both modes use the same named volume `swissjobhunter-data`, so jobs and CVs are shared.
+
+---
+
+## Connecting Claude
+
+### Claude Desktop
+
+Open *Settings → Developer → Edit Config* (`claude_desktop_config.json`) and add:
+
+```json
+{
+  "mcpServers": {
+    "swiss-job-hunter": {
+      "command": "docker",
+      "args": [
+        "run", "-i", "--rm",
+        "-v", "swissjobhunter-data:/data",
+        "swissjobhunter-mcp"
+      ]
+    }
+  }
+}
+```
+
+Restart Claude Desktop. The tools appear under the 🔨 icon, and the prompts under **+ → Add from swiss-job-hunter**.
+
+To pass settings, add `"-e", "DEFAULT_LOCATION=Basel",` (or
+`"--env-file", "/absolute/path/to/.env",`) before `"swissjobhunter-mcp"`.
+
+> `-i` is required: stdio transport talks over the container's stdin/stdout.
+
+### Claude Code
+
+```bash
+# stdio: Claude Code starts the container
+claude mcp add swiss-job-hunter -- docker run -i --rm -v swissjobhunter-data:/data swissjobhunter-mcp
+
+# or, with the HTTP server running (docker compose up -d)
+claude mcp add --transport http swiss-job-hunter http://localhost:8000/mcp
+```
+
+### Any client over HTTP
+
+```bash
+docker compose up -d --build        # serves http://localhost:8000/mcp
+```
+
+The compose file publishes the port on **127.0.0.1 only**, because the server has no
+authentication (see [considerations](#limits-and-considerations)).
+
+---
+
+## How to use it
+
+1. **Give Claude your CV.** Attach it to the conversation (PDF, Word, or pasted text)
+   and ask Claude to save it. Claude extracts the text and calls `save_cv`. You can
+   keep several profiles, e.g. `backend` and `data`, if you are searching in
+   different directions with different CVs. You can also drop `.txt`, `.md` or `.pdf`
+   files into the volume's `cvs/` folder yourself.
+2. **Search.** "Search for *platform engineer* and *SRE* jobs in Zürich." Claude
+   calls `search_jobs`. Results are stored and deduplicated across boards.
+3. **Match.** "Rank them against my CV." Claude calls `match_jobs_to_cv` with your
+   key skills. That fetches missing job descriptions for the most promising jobs and
+   returns a ranking with matched and missing skills and the spoken languages each
+   job requires.
+4. **Assess.** Claude reads the top jobs (`get_job_details`) and judges the actual
+   fit: seniority, domain, languages, location and hard requirements. It records
+   each verdict with `update_job`, so later you can ask "show my best matches"
+   (`query_jobs` sorted by `fit_score`).
+5. **Apply.** Use the `tailor_cv` and `cover_letter` prompts on a job, and mark it
+   `applied` with `update_job`.
+
+The **`find_jobs_for_my_cv`** prompt runs steps 2–4 in one go.
+
+---
+
+## Tools and prompts
+
+### Tools
+
+| Tool | What it does |
+|---|---|
+| `list_sources` | The supported boards, each with a note on coverage and quirks |
+| `search_jobs` | Scrape boards live for 1–5 keywords + a location, then store and dedupe. Reports each source's status (`ok` / `failed` / `timed_out`). LinkedIn filters: posting age, experience level |
+| `query_jobs` | Filter stored jobs (text, board, location, status, recency, scores) and sort them (newest, keyword score, fit score) |
+| `get_job_details` | Full job descriptions, fetched from the board on demand; `requirements_only` trims them to the requirements and responsibilities sections. A vacancy the board reports as gone is marked `expired` |
+| `save_cv` / `list_cvs` / `get_cv` | Manage named CV profiles |
+| `match_jobs_to_cv` | Rank stored jobs against a CV by weighted skill overlap, fetching missing descriptions for the best candidates first |
+| `update_job` | Record Claude's `fit_score` / `fit_notes`, or set the status (`shortlisted`, `applied`, `interviewing`, `offer`, `rejected`, `archived`) |
+
+### Prompts
+
+| Prompt | Arguments | Purpose |
+|---|---|---|
+| `find_jobs_for_my_cv` | `roles`, `location`, `cv_name` | Full search → match → assess workflow |
+| `evaluate_fit` | `job_id`, `cv_name` | Recruiter-style fit assessment of one job, saved with `update_job` |
+| `tailor_cv` | `job_id`, `cv_name` | Concrete CV rewrite suggestions for one job, ATS-oriented |
+| `cover_letter` | `job_id`, `cv_name`, `language` (`en`/`de`/`fr`) | Personalised cover letter |
+
+The prompts carry over the scoring, CV-tailoring and cover-letter instructions of the
+original project, which used to call an LLM API. Claude now follows them directly.
+
+---
+
+## Job boards
+
+The boards, URLs and parsing are those of the original project. Status as verified on
+2026-09-29:
+
+| Board | Coverage | Method | Status |
+|---|---|---|---|
+| `jobs.ch` | Largest Swiss board | Search page JSON-LD + result cards; description from the detail page | ✅ |
+| `jobscout24.ch` | JobCloud, 2nd largest | Search page → JSON-LD on each detail page (full descriptions, slower) | ✅ — search URL fixed, see below |
+| `jobup.ch` | French-speaking CH | Public search API; description from the detail page | ✅ — keyword parameter fixed; brief 403s after bursts |
+| `züri.jobs` | Zürich aggregator | HTML listing; description from the detail page | ✅ |
+| `linkedin.com` | LinkedIn guest search | Guest HTML API; description via the guest posting API | ✅ |
+| `michael-page.ch` | Recruiter, senior roles | Server-rendered listing (client company hidden) | ✅ — keyword parameter fixed |
+| `swissdevjobs.ch` | IT jobs with salaries | Headless Chromium | ⚠️ Cloudflare bot challenge for headless browsers from data-centre IPs; may work from a home connection |
+| `efinancialcareers.ch` | Finance / banking | Headless Chromium | ⚠️ The site showed a maintenance page during verification, so this scraper is unverified |
+| `indeed.ch` | Indeed CH | RSS feed | ❌ Blocked by Cloudflare (HTTP 403); unchanged from the original |
+
+A failing board is always reported as **failed** with its error, never as "0 jobs".
+Claude is instructed to tell you which boards failed.
+
+**Fixes made while building this server.** Three boards had changed their search
+parameters, so the original scrapers were silently returning *unfiltered* job lists
+(a "python developer" search returned psychologists and sales roles):
+
+- **JobScout24** ignores `?q=`/`?where=`. It now uses the site's path form
+  `/en/jobs-in-<city>/<keyword>/`, falls back to all of Switzerland for unknown cities,
+  and paginates with `?p=N` (the old next-page check never matched, so it never went
+  past page 1).
+- **jobup.ch**: the API's keyword parameter is `query`, not `term`.
+- **Michael Page**: the search form parameter is `search`, not `keywords`.
+
+The live test suite (`pytest -m live`) checks that results are *relevant* to the
+keyword, so this kind of breakage is caught next time.
+
+---
+
+## How CV matching works
+
+`match_jobs_to_cv` is a fast, deterministic **pre-filter**, not the final judgement:
+
+1. The CV and each job description are scanned for the same skill vocabulary: about
+   160 built-in terms with synonyms, spanning software, data/ML, cloud, security,
+   engineering, finance, business, degrees, and **German / French / Italian /
+   English**.
+2. Claude passes the CV's key skills as `skills` with weights (2.0 core, 1.5 solid,
+   1.0 supporting). These are added to the vocabulary or re-weight existing terms.
+3. **score = weighted share of the job's skills that the CV also has.** The response
+   lists the matched and missing skills and the languages the job requires.
+4. Jobs without a description yet (most boards only show it on the detail page) are
+   scored on the title and flagged `scored_on: "title"`. The best of these get their
+   descriptions fetched and are re-scored (`max_fetch`, default 15). Only
+   description-based scores are stored.
+
+Claude then reads the top jobs in full and gives its own assessment (`fit_score`),
+which is what you should rely on.
+
+---
+
+## Configuration
+
+All settings are environment variables and all are optional. See [`.env.example`](.env.example).
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `DEFAULT_LOCATION` | `Zürich` | Location used when a search names none (empty = all of Switzerland) |
+| `SEARCH_TIME_BUDGET_SECONDS` | `50` | Wall-clock budget per search / fetch call; see below |
+| `SCRAPER_MAX_PAGES` | `10` | Cap on pages per source |
+| `SCRAPER_DELAY_MIN` / `_MAX` | `1.5` / `4.0` | Random pause between requests to a board |
+| `PLAYWRIGHT_HEADLESS` | `true` | Headless Chromium for the JavaScript-rendered boards |
+| `LINKEDIN_COOKIE` | *(empty)* | Optional `li_at` cookie for more LinkedIn results (treat it as a password) |
+| `DATA_DIR` | `/data` (image) | Where the database and CVs live |
+| `DATABASE_URL` | *(sqlite in `DATA_DIR`)* | Any SQLAlchemy URL |
+| `MCP_TRANSPORT` | `stdio` | `stdio` or `streamable-http` |
+| `MCP_HOST` / `MCP_PORT` | `0.0.0.0` / `8000` (image) | HTTP listen address |
+| `LOG_LEVEL` | `INFO` | Logs go to stderr (`docker logs` in HTTP mode) |
+
+**Time budget.** MCP clients abort tool calls that take too long (the MCP SDKs'
+default request timeout is 60 s). Every search therefore runs under
+`SEARCH_TIME_BUDGET_SECONDS`: boards still running when it expires are stopped and
+reported as `timed_out`, and everything they already returned is kept. JobScout24 is
+the slowest because it fetches every detail page. If your client allows longer calls
+(e.g. Claude Code with `MCP_TOOL_TIMEOUT`), raise the budget, or pass
+`time_budget_seconds` per call.
+
+---
+
+## Data and persistence
+
+Everything lives in the `/data` volume:
+
+```
+/data/swissjobhunter.db   SQLite: jobs, scores, statuses, Claude's assessments
+/data/cvs/<name>.txt      saved CV profiles (.md and .pdf are read too)
+```
+
+**Coming from the old web-app version?** Its `data/jobs.db` is not reused (the schema
+changed), and it is left untouched. To keep your CVs, copy `data/cv.txt` to
+`cvs/default.txt`, and each `data/cv_<direction>.txt` to `cvs/<direction>.txt`.
+
+```bash
+# back up
+docker run --rm -v swissjobhunter-data:/data -v "$PWD":/backup alpine \
+  tar czf /backup/swissjobhunter-backup.tgz -C /data .
+# start fresh
+docker volume rm swissjobhunter-data
+```
+
+To use a host folder instead of a named volume, replace
+`-v swissjobhunter-data:/data` with `-v /path/on/host:/data`. The container runs as
+UID 1000, so that folder must be writable by UID 1000.
+
+---
+
+## Limits and considerations
+
+- **Scraping is fragile by nature.** Boards change their markup and parameters
+  without notice (three had when this server was built). Run `pytest -m live` or
+  the *Scraper Health Check* workflow to find out quickly.
+- **Rate limits and anti-bot measures.** jobs.ch, JobScout24 and jobup.ch (all
+  JobCloud) briefly answer HTTP 403 after bursts of requests. Keep the polite delays
+  and avoid very large searches. Cloudflare blocks Indeed and headless-browser access
+  to swissdevjobs.ch, especially from cloud or data-centre IPs.
+- **Terms of service.** Automated access may conflict with some boards' terms
+  (notably LinkedIn and Indeed). Use it for personal job searching, at a modest pace.
+- **Deduplication is exact** (normalised title + company + location). The same job
+  listed under slightly different company names on two boards (e.g. "Zühlke
+  Engineering AG" vs "Zühlke Group") is kept twice. The original project's
+  embedding-based semantic dedup was dropped: it pulled in PyTorch (several GB) for a
+  small gain, and Claude can spot such duplicates itself.
+- **No authentication in HTTP mode.** Anyone who can reach the port can read your
+  stored CVs and jobs. Keep it bound to `127.0.0.1` (as the compose file does), or put
+  it behind an authenticating reverse proxy or a private network such as Tailscale.
+- **Privacy.** Your CV stays in the local volume. It reaches Claude only when a tool
+  returns it, as with anything else you share in the conversation.
+- **Licence.** AGPL-3.0, inherited from the original project. If you run a modified
+  version as a network service for others (HTTP mode), you must offer them its
+  source code.
+
+---
+
+## Development
+
+```bash
+python -m venv .venv && source .venv/bin/activate
+pip install -e ".[dev]"
 playwright install chromium
 
-cd ui && npm install && cd ..
+pytest                 # offline tests (scrapers against fixtures, MCP tools end to end)
+pytest -m live         # hits the real boards: checks results are returned *and* relevant
+ruff check .
+
+# run the server locally
+DATA_DIR=./data python -m swissjobhunter                                   # stdio
+MCP_TRANSPORT=streamable-http DATA_DIR=./data python -m swissjobhunter     # http://127.0.0.1:8000/mcp
 ```
 
-### 2. Configure
+The [MCP Inspector](https://github.com/modelcontextprotocol/inspector) is handy for
+trying the tools by hand:
+`npx @modelcontextprotocol/inspector docker run -i --rm -v swissjobhunter-data:/data swissjobhunter-mcp`.
 
-```bash
-cp .env.example .env
-```
-
-Edit `.env`:
-
-```bash
-ANTHROPIC_API_KEY=sk-ant-...   # Claude (cover letters, LLM scoring, company lookup)
-DEEPSEEK_API_KEY=sk-...        # DeepSeek — cheaper alternative
-OPENROUTER_API_KEY=sk-or-...   # OpenRouter — access 100+ models via one key
-OPENROUTER_MODEL=openai/gpt-4o-mini  # any model slug from openrouter.ai/models
-OLLAMA_BASE_URL=http://localhost:11434/v1
-OLLAMA_MODEL=qwen3.6:latest
-LLM_PROVIDER=auto              # auto | anthropic | deepseek | openrouter | ollama
-```
-
-> **LLM routing** — `auto` round-robins between every provider whose key is set.
-> Pin to a single provider with `LLM_PROVIDER=openrouter` (or `anthropic` / `deepseek`).
-> Only one key is required; all four can coexist.
-
-### 3. Add your CV
-
-Place one or more CV text files in `data/` using the naming convention `cv_{direction}.txt`.
-Each file defines a search direction; the backend auto-detects them at startup.
-
-```bash
-# Single direction
-cp your_cv.txt data/cv_agent.txt
-
-# Multiple directions (different roles → different CVs)
-cp your_agent_cv.txt      data/cv_agent.txt
-cp your_perception_cv.txt data/cv_perception.txt
-```
-
-The `data/cv.txt` file is used as a fallback when no direction is specified.
-
-### 4. Start
-
-```bash
-# Terminal 1 — backend
-python server.py
-
-# Terminal 2 — frontend
-cd ui && npm run dev
-```
-
-Open **http://localhost:5173**
-
----
-
-## Docker
-
-Bring up the whole stack (backend API + static frontend) with one command — no local Python, Node, or Playwright setup required.
-
-```bash
-# 1. Configure: copy the template and add at least one LLM key
-cp .env.example .env
-#    edit .env → set ANTHROPIC_API_KEY / DEEPSEEK_API_KEY / OPENROUTER_API_KEY
-
-# 2. Add your CV (the data/ directory is bind-mounted into the backend)
-cp your_cv.txt data/cv.txt
-
-# 3. Build and start
-docker compose up -d --build
-```
-
-- **UI** → http://localhost:5173
-- **API** → http://localhost:8765
-
-The compose stack runs both the backend and the frontend with one command.
-
-```bash
-docker compose logs -f backend   # follow backend logs
-docker compose down              # stop (data and model cache persist)
-```
-
-**Remote deploys.** The browser calls the backend directly, so the frontend container needs to know the backend's real address. Set `VITE_API_BASE_URL` in `.env` (e.g. `VITE_API_BASE_URL=https://your-tailscale-ip:8765`) — the container reads it at **startup**, so this works whether you build locally or pull the pre-built image from GHCR; no rebuild required. It defaults to `http://localhost:8765`. This is useful if you want to run this on an always-on server (e.g. a NAS) and access it over Tailscale or your LAN.
-
----
-
-## UI
-
-The sidebar guides you through the full pipeline:
+### Layout
 
 ```
-① SEARCH → ② PIPELINE (Enrich → Score → Company Lookup → Purge) → FILTER → LOG
+swissjobhunter/
+  __main__.py     entry point (transport selection, logging to stderr)
+  server.py       MCP tools, prompts and server instructions
+  pipeline.py     runs scrapers under a time budget; fetches descriptions
+  matching.py     skill vocabulary, weighted scoring, JD requirements extraction
+  cv.py           named CV profiles (txt / md / pdf)
+  db.py           SQLAlchemy models, sessions, cross-board dedup
+  config.py       settings from environment variables
+  scrapers/       one module per job board + the shared BaseScraper
+tests/            offline tests + live board checks (pytest -m live)
 ```
 
-**① SEARCH**
+### Adding a job board
 
-Pick a direction (ALL / AGENT / PERCEPTION / …), then choose keywords and sources.
-
-- **Keyword presets** — click **⚡ PERCEPTION** or **⚡ AGENT** to instantly load a curated keyword group and switch to the matching direction:
-  - **PERCEPTION**: `computer vision engineer`, `ADAS engineer`, `sensor fusion engineer`, `autonomous driving engineer`, `robotics engineer`, `perception engineer`, `SLAM engineer`, `robot perception engineer`, `motion planning engineer`, `autonomous systems engineer`, `robotics software engineer`
-  - **AGENT**: `machine learning engineer`, `AI engineer`, `deep learning engineer`, `LLM Application Engineer`, `agentic AI`, `GenAI engineer`, `MLOps engineer`, `AI software engineer`, `applied scientist`
-- **Batch keywords** — type a keyword and press **Enter** or **,** (comma) to add it as a tag; press **Backspace** to remove the last one. All keywords are searched in sequence across every selected source.
-- **Location** — leave blank for all Switzerland, or type a city. **ALL CH** button clears it.
-- **Pages** — number of pages to fetch per source per keyword.
-- **Sources** — toggle individual boards or use **ALL**.
-
-When **LinkedIn** is selected, two extra dropdowns appear:
-- **Time range** — 24h / 7 days / 30 days
-- **Experience level** — Entry–Senior / Associate–Senior (default) / Senior only / Senior–Director
-
-**RUN SEARCH** scrapes only. **⚡ SEARCH + ENRICH + SCORE** runs the full pipeline in one click:
-1. Search all keywords across selected sources (with automatic 5s LinkedIn cooldown between keywords)
-2. Enrich descriptions for every source
-3. LLM score all enriched jobs
-
-The pipeline button is protected against double-clicks — a second click while running logs `✗ Pipeline already running` and is ignored.
-
-**② PIPELINE**
-- **ENRICH DESCRIPTIONS** — fetches full JDs for jobs that only have a preview snippet
-- **ENRICH + LLM SCORE** — enriches then immediately scores with LLM in one step
-- **SCORE (KEYWORD)** — fast keyword match against your CV, no API cost
-- **SCORE (LLM)** — two-stage: keyword pre-filter first (skills extracted from your CV, cached to `data/cv_keywords_{direction}.json`); jobs below the threshold are archived without an LLM call, the rest get full deep analysis via Claude/DeepSeek
-- **LOOKUP COMPANIES** — generates a short LLM summary for each company, cached
-- **PREVIEW / PURGE** — dry-run or delete scored jobs below a score threshold
-
-**FILTER** — filter by status (NEW / SHORTLISTED / VIEWED / CONSIDERING / APPLIED / …), minimum star rating (★–★★★★★), minimum match score (≥ N%), and free-text search
-
-**LOG** — live SSE output from every pipeline operation; shows a pulsing **●** indicator while any operation is running, and per-source progress every 10 jobs fetched
-
-**BOARD** — job list with score bars, status badges, direction tags, and star ratings; click a job to open its detail panel with tabs:
-- **DETAIL** — full JD, match score, translate button; click **TAILOR CV FOR THIS JD** to run ATS analysis
-- **COMPANY** — LLM-generated company summary (cached)
-- **TIMELINE** — per-job event log with manual note entry
-- **APPLY** — cover letter generation and email application
-- **TAILOR** — missing keywords (chips) + per-bullet rewrite suggestions (original → improved + reason); **REGENERATE** reruns the analysis
-
-**TRACKER** — Kanban board across all application stages
-
-### Screenshots
-
-| Job Board | Job Detail & CV Tailoring |
-|---|---|
-| ![Board](docs/screenshot_main.png) | ![Detail](docs/screenshot_detail.png) |
-
-| CV Tailoring — ATS Suggestions | Application Tracker |
-|---|---|
-| ![Tailor](docs/screenshot_tailor.png) | ![Tracker](docs/screenshot_tracker.png) |
-
----
-
-## Application Statuses
-
-| Status | Meaning |
-|---|---|
-| NEW | Just scraped, not yet reviewed |
-| ANALYZED | Keyword-scored, awaiting LLM scoring |
-| SHORTLISTED | Scored above threshold |
-| VIEWED | JD opened in the UI |
-| CONSIDERING | Read the JD, interested but not ready to apply |
-| APPLIED | Application sent |
-| INTERVIEWING | In interview process |
-| OFFER | Offer received |
-| REJECTED | Rejected |
-| ARCHIVED | Filtered out (low score or manual) |
-
----
-
-## Multi-Direction Search
-
-Target multiple job types with separate CVs — directions are auto-detected from files in `data/`:
-
-```bash
-# Filename convention: data/cv_{direction}.txt
-cp your_agent_cv.txt      data/cv_agent.txt
-cp your_perception_cv.txt data/cv_perception.txt
-```
-
-Restart the backend and the new directions appear automatically in the UI dropdown. The system:
-- Tags scraped jobs with the active direction
-- Loads the matching CV automatically when scoring or generating cover letters
-- Lets you filter the job list by direction
-- Uses direction-specific keyword caches for the pre-filter
-
-The **⚡ preset buttons** are mapped to directions by name — adding a `cv_perception.txt` file automatically makes the PERCEPTION preset available.
-
-Add as many directions as you like. The `data/cv.txt` file is used as a fallback in ALL mode.
-
----
-
-## CLI
-
-```bash
-# Scrape jobs
-sjh search "AI Agent engineer" --location "Zürich" --source jobs.ch
-
-# Enrich with full descriptions
-sjh enrich --source jobs.ch
-
-# Score against your CV
-sjh analyze                    # keyword scoring (fast)
-sjh analyze --llm              # LLM scoring (accurate)
-
-# View top matches
-sjh top --limit 20
-
-# Generate cover letter
-sjh cover <job_id> --lang en
-
-# Daily summary
-sjh digest
-```
-
----
-
-## Supported Job Boards
-
-| Source | Method | Notes |
-|---|---|---|
-| jobs.ch | JSON-LD + HTML detail | Primary Swiss board; run `sjh enrich` after a search to pull the full descriptions |
-| jobscout24.ch | JSON API | Large Swiss generalist board |
-| jobup.ch | JSON API + HTML detail | French-speaking Switzerland |
-| swissdevjobs.ch | HTML / BS4 | IT & software focused |
-| züri.jobs | JSON-LD + HTML | Zürich-focused |
-| efinancialcareers.ch | JSON + HTML | Finance & banking |
-| linkedin.com | HTTP guest API | No login required; set `LINKEDIN_COOKIE` for more results; experience level filter (`f_E`) configurable in UI |
-| michael-page.ch | HTML / BS4 | Executive & specialist roles |
-| indeed.ch | Playwright | JS-rendered; requires Chromium |
-
-A source that breaks — endpoint withdrawn, markup changed, bot-blocked — is
-reported as a failure rather than as an empty result: the CLI lists it under
-"Failed sources" and the web UI names it in the run summary.
-
----
-
-## Architecture
-
-![Architecture](docs/architecture.png)
-
-### Tech Stack
-
-| Layer | Tech |
-|---|---|
-| Scraping | `httpx`, `playwright`, `beautifulsoup4` |
-| Dedup | SHA-256 + `sentence-transformers` (MiniLM-L6) |
-| Storage | SQLite + SQLAlchemy 2.x |
-| LLM | Anthropic Claude, DeepSeek, OpenRouter (OpenAI-compatible) |
-| Backend | FastAPI + SSE streaming |
-| Frontend | React 18 + Vite |
-| CLI | Typer + Rich |
-
----
-
-## Adapting to Your Country
-
-The scraper layer is the only country-specific part. Here's what to change:
-
-### 1. Add a scraper
-
-Create `scrapers/my_board.py` extending `BaseScraper`:
-
-```python
-class MyBoardScraper(BaseScraper):
-    source_name = "myboard.de"          # shown in UI and stored in DB
-
-    async def scrape(self, keyword, location, max_pages):
-        # httpx / Playwright — yield ScrapedJob instances
-        async with httpx.AsyncClient() as client:
-            r = await client.get(
-                "https://myboard.de/jobs",
-                params={"q": keyword, "l": location},
-            )
-            for item in r.json()["results"]:
-                yield ScrapedJob(
-                    title=item["title"],
-                    company=item["company"],
-                    location=item["location"],
-                    url=item["url"],
-                    description=item.get("snippet", ""),
-                    source=self.source_name,
-                )
-```
-
-Register it in `scrapers/__init__.py` → `SCRAPER_REGISTRY`.
-
-### 2. Update the UI source list
-
-In `ui/src/App.jsx`, add the new board to the `SOURCES` constant so it appears as a toggle button.
-
-### 3. Test
-
-```bash
-sjh search "software engineer" --location "Berlin" --source myboard.de
-```
-
-That's all. Open a PR to share your scraper with other users in your country!
-
----
-
-## WSL / Windows Notes
-
-If running on WSL with a Windows browser, add to `~/.wslconfig`:
-
-```ini
-[wsl2]
-networkingMode=mirrored
-```
-
-Then `wsl --shutdown` and restart.
-
----
-
-## Responsible Scraping
-
-- Random delays between requests (1.5–4s)
-- Retry with exponential backoff
-- Automatic 5s cooldown between keywords when LinkedIn is included
-- Respects rate limits — do not set `SCRAPER_DELAY_MIN` below 1.0
-
----
+1. Create `swissjobhunter/scrapers/<board>.py` with a `BaseScraper` subclass that
+   implements `scrape(keyword, location, max_pages)` and yields `ScrapedJob`s. Use
+   `self._fetch()` for polite, retrying HTTP. If the board lists jobs without
+   descriptions, add `fetch_full_description(key)`, which returns
+   `(description, canonical_url)`, `()` when the vacancy is gone, or `None` on
+   failure.
+2. Register it in `swissjobhunter/scrapers/__init__.py` and describe it in
+   `SOURCE_INFO` in `pipeline.py`.
+3. Add an offline test with a fixture page in `tests/test_scrapers.py` and a case in
+   `tests/test_live.py`.
 
 ## License
 
-AGPL-3.0 © [Leo Zhong](https://github.com/Donvink)
-
-If you use this code to provide a hosted service, you must release your modifications under the same license. For commercial use without open-sourcing your modifications, contact the author for a commercial license.
-
----
-
-## Star History
-
-<a href="https://www.star-history.com/?repos=Donvink%2Fswiss-job-hunter&type=date&legend=top-left">
- <picture>
-   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=Donvink/swiss-job-hunter&type=date&theme=dark&legend=top-left&sealed_token=38c_tiokar2zj4_LJO2rteQSHcrdbluYDJxp4_MxVgYTmDxFUujCdMY1Xb1M92jRR1spAIygXOCKXceDEpVsdj_3poDMfvFvO_Y6J-VtnBUj9D3XR4qdWAsaEYNk9f8hJbO1Lpo7l-xoNTwGCLmFOOcvy7_qJtJ_Mm0CTbSFYXRqwLki1txuItAF_86W" />
-   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=Donvink/swiss-job-hunter&type=date&legend=top-left&sealed_token=38c_tiokar2zj4_LJO2rteQSHcrdbluYDJxp4_MxVgYTmDxFUujCdMY1Xb1M92jRR1spAIygXOCKXceDEpVsdj_3poDMfvFvO_Y6J-VtnBUj9D3XR4qdWAsaEYNk9f8hJbO1Lpo7l-xoNTwGCLmFOOcvy7_qJtJ_Mm0CTbSFYXRqwLki1txuItAF_86W" />
-   <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=Donvink/swiss-job-hunter&type=date&legend=top-left&sealed_token=38c_tiokar2zj4_LJO2rteQSHcrdbluYDJxp4_MxVgYTmDxFUujCdMY1Xb1M92jRR1spAIygXOCKXceDEpVsdj_3poDMfvFvO_Y6J-VtnBUj9D3XR4qdWAsaEYNk9f8hJbO1Lpo7l-xoNTwGCLmFOOcvy7_qJtJ_Mm0CTbSFYXRqwLki1txuItAF_86W" />
- </picture>
-</a>
-
----
-
-<div align="center">
-<sub>Started in Switzerland · built for job seekers everywhere · Contributions welcome</sub>
-</div>
+[AGPL-3.0](LICENSE). Scrapers and original concept by Leo Zhong ([Donvink/swiss-job-hunter](https://github.com/Donvink/swiss-job-hunter)).

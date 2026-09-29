@@ -1,42 +1,50 @@
 # syntax=docker/dockerfile:1
 
-# ── Swiss Job Hunter — backend API ───────────────────────────────────────────
-# FastAPI + scrapers (incl. Playwright/Chromium) + sentence-transformers.
-FROM python:3.11-slim
+# ── Swiss Job Hunter — MCP server ────────────────────────────────────────────
+# Scrapers (httpx + Playwright/Chromium), SQLite job store, MCP over stdio or
+# streamable HTTP. State lives in /data — mount a volume there.
+FROM python:3.12-slim
 
-# Avoid interactive prompts and keep Python output unbuffered for clean logs.
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     PIP_NO_CACHE_DIR=1 \
-    # Persist the HuggingFace cache (MiniLM embedding model) on a named volume
-    # so it is not re-downloaded on every container recreation.
-    HF_HOME=/app/.cache/huggingface
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    # Shared, non-root-readable browser location.
+    PLAYWRIGHT_BROWSERS_PATH=/ms-playwright \
+    DATA_DIR=/data \
+    # Only used with MCP_TRANSPORT=streamable-http: listen on all interfaces
+    # inside the container (publish the port on 127.0.0.1 on the host).
+    MCP_HOST=0.0.0.0 \
+    MCP_PORT=8000
 
 WORKDIR /app
 
-# System build/runtime essentials. lxml needs libxml2/libxslt headers at build
-# time; the rest are pulled in by `playwright install --with-deps` below.
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends \
-        build-essential \
-        libxml2-dev \
-        libxslt1-dev \
-        curl \
+# Dependencies first, for layer caching: they only change with pyproject.toml.
+COPY pyproject.toml ./
+RUN python -c "import tomllib; print('\n'.join(tomllib.load(open('pyproject.toml', 'rb'))['project']['dependencies']))" \
+        > /tmp/requirements.txt \
+    && pip install -r /tmp/requirements.txt
+
+# Chromium for the JavaScript-rendered boards (swissdevjobs.ch,
+# efinancialcareers.ch), matching the installed Playwright version, plus its
+# system libraries.
+RUN playwright install --with-deps chromium \
     && rm -rf /var/lib/apt/lists/*
 
-# Install Python deps first for better layer caching.
-COPY requirements.txt ./
-RUN pip install --no-cache-dir -r requirements.txt
+COPY README.md ./
+COPY swissjobhunter ./swissjobhunter
+RUN pip install --no-deps .
 
-# Install the matching Chromium for the resolved Playwright version plus all of
-# its system libraries (robust against Playwright version drift).
-RUN playwright install --with-deps chromium
+# Run as an unprivileged user; /data is owned by it so a fresh named volume
+# inherits the right permissions.
+RUN useradd --create-home --uid 1000 app \
+    && mkdir -p /data \
+    && chown app:app /data
+USER app
+VOLUME ["/data"]
 
-# Copy the application source (respecting .dockerignore).
-COPY . .
+EXPOSE 8000
 
-EXPOSE 8765
-
-# Run the API without --reload (production). The package + llm/prompts/*.txt
-# package-data resolve relative to this WORKDIR, so no install step is needed.
-CMD ["uvicorn", "server:app", "--host", "0.0.0.0", "--port", "8765"]
+# Default transport is stdio (the MCP client runs `docker run -i …`).
+# Set MCP_TRANSPORT=streamable-http to serve http://<host>:8000/mcp instead.
+ENTRYPOINT ["swissjobhunter-mcp"]

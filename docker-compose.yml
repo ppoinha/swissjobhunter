@@ -1,52 +1,27 @@
-# Swiss Job Hunter — full stack (backend API + static frontend).
+# Swiss Job Hunter MCP server — long-running HTTP mode.
 #
-#   cp .env.example .env   # add at least one LLM key
-#   place your CV at data/cv.txt
 #   docker compose up -d --build
+#   → MCP endpoint: http://localhost:8000/mcp
 #
-# UI:  http://localhost:5173   API: http://localhost:8765
+# For stdio mode (Claude Desktop launching the container itself) you don't need
+# compose — see README.md. Both modes share the same named data volume.
 
 services:
-  backend:
+  swissjobhunter:
     build: .
-    image: swiss-job-hunter-backend
-    env_file: .env
-    ports:
-      - "8765:8765"
-    volumes:
-      # Bind mount: drop cv.txt in from the host, keep the SQLite DB on disk.
-      - ./data:/app/data
-      # Named volume: cache the MiniLM embedding model across recreations.
-      - hf-cache:/app/.cache/huggingface
-    # Allows the container to reach Ollama running on the host (Linux requires this;
-    # Mac and Windows Docker Desktop provide host.docker.internal automatically).
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
-    restart: unless-stopped
-    healthcheck:
-      test: ["CMD", "curl", "-fsS", "http://localhost:8765/config"]
-      interval: 30s
-      timeout: 5s
-      retries: 5
-      # Allow time for the embedding model to download on first boot.
-      start_period: 120s
-
-  frontend:
-    build:
-      context: ./ui
-      args:
-        # Override for remote deploys; defaults to the published backend port.
-        VITE_API_BASE_URL: "${VITE_API_BASE_URL:-http://localhost:8765}"
-    image: swiss-job-hunter-frontend
+    image: swissjobhunter-mcp
     environment:
-      # Read at container startup (see ui/docker-entrypoint.sh), so this also
-      # works when using the pre-built GHCR image — no rebuild required.
-      VITE_API_BASE_URL: "${VITE_API_BASE_URL:-http://localhost:8765}"
+      MCP_TRANSPORT: streamable-http
+    env_file:
+      - path: .env
+        required: false
     ports:
-      - "5173:80"
-    depends_on:
-      - backend
+      # Bound to localhost only: the server has no authentication.
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - swissjobhunter-data:/data
     restart: unless-stopped
 
 volumes:
-  hf-cache: {}
+  swissjobhunter-data:
+    name: swissjobhunter-data

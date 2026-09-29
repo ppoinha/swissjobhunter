@@ -14,20 +14,16 @@ venv
 __pycache__/
 *.py[cod]
 *.egg-info/
+build/
+dist/
 .pytest_cache/
-.mypy_cache/
 .ruff_cache/
 .coverage
-htmlcov/
-uv.lock
 
-# Frontend build artifacts (rebuilt inside the image)
-ui/node_modules
-ui/dist
-
-# Docs / editor
-docs/
-*.md
+# Not needed at runtime
+tests/
+CONTRIBUTING.md
+docker-compose.yml
 .vscode/
 .idea/
 .DS_Store

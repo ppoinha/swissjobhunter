@@ -1,72 +1,59 @@
 [build-system]
-requires = ["setuptools>=42", "wheel"]
+requires = ["setuptools>=68", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "swiss-job-hunter"
-version = "0.8.0"
-description = "Automated job search, deduplication, analysis and application for Switzerland"
+name = "swissjobhunter-mcp"
+version = "1.0.0"
+description = "MCP server: search Swiss job boards and match the results against your CV"
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "AGPL-3.0-or-later" }
 authors = [{ name = "Leo Zhong", email = "leo.y.zhong@gmail.com" }]
 
 dependencies = [
-    "playwright>=1.44.0",
+    "mcp>=2.2,<3",
     "httpx>=0.27.0",
     "beautifulsoup4>=4.12.0",
     "lxml>=5.2.0",
+    "playwright>=1.44.0",
     "sqlalchemy>=2.0.0",
-    "alembic>=1.13.0",
-    "sentence-transformers>=3.0.0",
-    "numpy>=1.26.0",
-    "anthropic>=0.28.0",
-    "openai>=1.30.0",
-    "reportlab>=4.2.0",
-    "typer>=0.12.0",
-    "rich>=13.7.0",
     "pydantic>=2.7.0",
     "pydantic-settings>=2.3.0",
-    "python-dotenv>=1.0.0",
-    "apscheduler>=3.10.4",
-    "aiosmtplib>=3.0.0",
     "tenacity>=8.3.0",
-    "python-dateutil>=2.9.0",
-    "tabulate>=0.9.0",
-    "fastapi>=0.111.0",
-    "uvicorn>=0.30.0",
+    "pypdf>=4.0.0",
 ]
 
 [project.optional-dependencies]
 dev = [
     "pytest>=8.2.0",
     "pytest-asyncio>=0.23.0",
-    "pytest-cov>=5.0.0",
     "ruff>=0.4.0",
-    "mypy>=1.10.0",
 ]
 
 [project.scripts]
-sjh = "sjh_entry:main"
-
-[tool.setuptools]
-py-modules = ["cli", "sjh_entry"]
+swissjobhunter-mcp = "swissjobhunter.__main__:main"
 
 [tool.setuptools.packages.find]
-where = ["."]
-include = ["config*", "scrapers*", "dedup*", "db*", "analyzer*", "llm*", "applicator*"]
-
-[tool.setuptools.package-data]
-"llm" = ["prompts/*.txt"]
+include = ["swissjobhunter*"]
 
 [tool.ruff]
-line-length = 100
+line-length = 110
 target-version = "py311"
 
-[tool.mypy]
-python_version = "3.11"
-strict = true
+[tool.ruff.lint]
+# Pinned explicitly so results don't change with ruff's evolving defaults.
+select = ["E", "F", "W", "I", "B"]
+ignore = ["E501"]  # long URLs / regexes read better unwrapped
+
+[tool.ruff.lint.per-file-ignores]
+# Scraper logic is kept as in the original project.
+"swissjobhunter/scrapers/*" = ["E741", "B904"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 testpaths = ["tests"]
+markers = [
+    "live: hits the real job boards over the network (deselected by default; run with -m live)",
+]
+addopts = "-m 'not live'"

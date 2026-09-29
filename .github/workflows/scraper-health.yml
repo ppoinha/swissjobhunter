@@ -1,11 +1,13 @@
 name: Scraper Health Check
 
+# Runs the live board checks: each board must return jobs *relevant* to the
+# keyword, and detail pages must yield a description.
 on:
   workflow_dispatch:  # manual trigger only
 
 jobs:
   health-check:
-    name: Check Job Board Availability
+    name: Check job boards
     runs-on: ubuntu-latest
 
     steps:
@@ -17,37 +19,11 @@ jobs:
           python-version: "3.12"
           cache: pip
 
-      - name: Install dependencies
-        run: pip install httpx beautifulsoup4 lxml
-
-      - name: Check job boards
+      - name: Install
         run: |
-          python -c "
-          import httpx, sys
+          pip install -e ".[dev]"
+          playwright install --with-deps chromium
 
-          boards = {
-              'jobs.ch API':      'https://www.jobs.ch/api/v1/public/search/?query=engineer&location=Zurich&page=1',
-              'jobup.ch API':     'https://www.jobup.ch/api/v1/search/jobs/?term=engineer&location=Geneva',
-              'SwissDevJobs':     'https://swissdevjobs.ch/jobs',
-              'Züri.Jobs':        'https://www.züri.jobs/jobs',
-          }
-
-          failed = []
-          with httpx.Client(timeout=15, follow_redirects=True,
-                            headers={'User-Agent': 'Mozilla/5.0'}) as client:
-              for name, url in boards.items():
-                  try:
-                      r = client.get(url)
-                      status = '✓' if r.status_code < 400 else '✗'
-                      print(f'{status} {name}: {r.status_code}')
-                      if r.status_code >= 400:
-                          failed.append(name)
-                  except Exception as e:
-                      print(f'✗ {name}: {e}')
-                      failed.append(name)
-
-          if failed:
-              print(f'\nFailed: {failed}')
-              sys.exit(1)
-          print('\nAll boards reachable')
-          "
+      - name: Live board checks
+        # Boards known to block CI runners are reported as xfail, not failures.
+        run: pytest -m live -v -rxX --tb=short

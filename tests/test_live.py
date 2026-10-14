@@ -34,9 +34,9 @@ CASES = [
 
 # Known to fail from data-centre IPs / headless browsers or currently down.
 FLAKY = {
-    "swissdevjobs.ch": "Cloudflare bot challenge for headless browsers",
+    "swissdevjobs.ch": "job-list API unverified from CI runners (Cloudflare)",
     "efinancialcareers.ch": "site intermittently in maintenance",
-    "indeed.ch": "RSS feed usually blocked by Cloudflare (HTTP 403)",
+    "indeed.ch": "Indeed withdrew its RSS feed (HTTP 404)",
 }
 
 

@@ -12,7 +12,7 @@ from urllib.parse import urlencode
 
 from bs4 import BeautifulSoup
 
-from .base import BaseScraper, ScrapedJob
+from .base import BaseScraper, ScrapedJob, place_filter
 
 log = logging.getLogger(__name__)
 
@@ -29,8 +29,8 @@ class ZuriJobsScraper(BaseScraper):
         yielded = 0
         for page in range(1, max_pages + 1):
             params: dict = {"q": keyword}
-            if location:
-                params["l"] = location
+            if place := place_filter(location):
+                params["l"] = place
             if page > 1:
                 params["page"] = page
             url = f"{_SEARCH_URL}?{urlencode(params)}"

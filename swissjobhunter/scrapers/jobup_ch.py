@@ -10,7 +10,7 @@ from datetime import datetime
 from typing import AsyncGenerator, Optional, Tuple
 from urllib.parse import urlencode
 
-from .base import BaseScraper, ScrapedJob
+from .base import BaseScraper, ScrapedJob, place_filter
 
 log = logging.getLogger(__name__)
 
@@ -37,8 +37,8 @@ class JobupChScraper(BaseScraper):
                 "page": page,
                 "rows": _PAGE_SIZE,
             }
-            if location:
-                params["location"] = location
+            if place := place_filter(location):
+                params["location"] = place
             url = f"{_API_BASE}?{urlencode(params)}"
 
             try:

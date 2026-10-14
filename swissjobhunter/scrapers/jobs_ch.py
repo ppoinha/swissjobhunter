@@ -26,7 +26,7 @@ from urllib.parse import urlencode
 
 from bs4 import BeautifulSoup, Tag
 
-from .base import BaseScraper, PermanentHTTPError, ScrapedJob
+from .base import BaseScraper, PermanentHTTPError, ScrapedJob, place_filter
 
 log = logging.getLogger(__name__)
 
@@ -52,7 +52,7 @@ class JobsChScraper(BaseScraper):
 
         Search page params:
             term        — keyword
-            location    — city name
+            location    — city name (omitted for a country-wide search)
             page        — 1-based
 
         Page size is fixed at 20 by the site (page 1 adds a promoted listing on
@@ -65,8 +65,10 @@ class JobsChScraper(BaseScraper):
 
         for page in range(1, max_pages + 1):
             params = {"term": keyword, "page": page}
-            if location:
-                params["location"] = location
+            # "Switzerland" is not a place to jobs.ch: it answers "No … jobs in
+            # Switzerland" where the same search without a location finds dozens.
+            if place := place_filter(location):
+                params["location"] = place
             url = f"{_SEARCH_BASE}?{urlencode(params)}"
 
             try:

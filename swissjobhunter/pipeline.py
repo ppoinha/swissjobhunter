@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 from typing import Awaitable, Callable, Optional
 
 from .db import Job, JobStatus, get_session, upsert_scraped_job, utcnow
-from .scrapers import ALL_SOURCES, SCRAPER_REGISTRY
+from .scrapers import ALL_SOURCES, DEFAULT_SOURCES, SCRAPER_REGISTRY
 
 log = logging.getLogger(__name__)
 
@@ -31,13 +31,15 @@ SOURCE_INFO: dict[str, str] = {
                      "at search time, but slow: every result is a detail-page fetch.",
     "jobup.ch": "Leading board for French-speaking Switzerland (Geneva, Lausanne, …). "
                 "Search returns a short teaser.",
-    "swissdevjobs.ch": "IT / software jobs with salary ranges. Uses a headless browser.",
+    "swissdevjobs.ch": "IT / software jobs with salary ranges. Search reads the site's "
+                       "job-list API; descriptions use a headless browser.",
     "züri.jobs": "Zürich-focused aggregator.",
     "linkedin.com": "LinkedIn public guest job search. Filterable by posting age and "
                     "experience level. Description via get_job_details.",
     "efinancialcareers.ch": "Banking, finance and fintech roles. Uses a headless browser.",
     "michael-page.ch": "Recruitment agency, mostly senior roles; client company is hidden.",
-    "indeed.ch": "Indeed Switzerland RSS feed. Frequently blocked by Cloudflare.",
+    "indeed.ch": "Indeed Switzerland RSS feed. Indeed has withdrawn the feed (HTTP 404), "
+                 "so this source currently fails; not searched unless named.",
 }
 
 LINKEDIN_TIME_RANGES = {"24h": "r86400", "7d": "r604800", "30d": "r2592000"}
@@ -76,7 +78,7 @@ class SearchOutcome:
 
 def validate_sources(sources: Optional[list[str]]) -> list[str]:
     if not sources:
-        return list(ALL_SOURCES)
+        return list(DEFAULT_SOURCES)
     aliases = {"zueri.jobs": "züri.jobs", "zuri.jobs": "züri.jobs", "linkedin": "linkedin.com",
                "indeed": "indeed.ch", "michaelpage.ch": "michael-page.ch"}
     resolved = []

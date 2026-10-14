@@ -1,42 +1,89 @@
 """
 Scraper for SwissDevJobs.ch — niche IT/software jobs in Switzerland.
-Uses Playwright (SPA, JS-rendered content).
+
+Search reads the site's own job-list API (/api/jobsLight), which returns every
+open vacancy as JSON in one response; keyword and city are matched here. The
+headless-browser search this replaced scraped the rendered SPA, which Cloudflare
+challenges and whose card markup matched nothing, so it reported "0 results"
+for searches that had hits. Full descriptions still come from the detail page
+via Playwright (`fetch_full_description`).
 """
 from __future__ import annotations
 
 import logging
-from typing import AsyncGenerator, Optional
-from urllib.parse import urlencode
+import re
+import unicodedata
+from datetime import datetime
+from typing import AsyncGenerator, Iterable, Optional
 
 from playwright.async_api import async_playwright
 
 from ..config import settings
-from .base import BaseScraper, ScrapedJob
+from .base import BaseScraper, ScrapedJob, ScraperError, place_filter
 
 log = logging.getLogger(__name__)
 
 _BASE_URL = "https://swissdevjobs.ch"
+_API_URL = f"{_BASE_URL}/api/jobsLight"
+_PAGE_SIZE = 20  # jobs per requested "page"; the API itself is not paginated
 
-_JOB_KEYWORDS = {
-    "senior", "junior", "lead", "head", "principal", "staff",
-    "engineer", "developer", "manager", "consultant", "analyst",
-    "scientist", "researcher", "architect", "director", "specialist",
-    "administrator", "designer", "devops", "cloud", "data", "ai",
-    "ml", "software", "platform", "security", "forward", "deployed",
+# The API spells cities in English (cityCategory "Zurich", "Geneva") or as the
+# locals do (actualCity "Zürich"); map the other common spellings onto those.
+_CITY_ALIASES = {
+    "geneve": "geneva", "genf": "geneva", "ginevra": "geneva",
+    "bale": "basel", "basilea": "basel",
+    "berne": "bern", "berna": "bern",
+    "lucerne": "luzern", "lucerna": "luzern",
+    "zurigo": "zurich",
 }
 
 
-def _extract_company_from_slug(slug: str) -> str:
-    """Extract company name from URL slug like 'CONVOTIS-Schweiz-AG-Senior-Engineer'"""
-    parts = slug.split("-")
-    company_parts = []
-    for part in parts:
-        if not part:
-            continue  # skip empty parts from double dashes
-        if part.lower() in _JOB_KEYWORDS:
-            break
-        company_parts.append(part)
-    return " ".join(company_parts) if company_parts else "Unknown"
+def _fold(text: str) -> str:
+    """Lower-case and strip accents, so 'Zürich' and 'Zurich' compare equal."""
+    decomposed = unicodedata.normalize("NFKD", text or "")
+    return "".join(c for c in decomposed if not unicodedata.combining(c)).lower().strip()
+
+
+def _city_key(text: str) -> str:
+    folded = _fold(text.split(",")[0])
+    return _CITY_ALIASES.get(folded, folded)
+
+
+def _matches_keyword(job: dict, keyword: str) -> bool:
+    """Every word of the keyword appears in the title, company or tech tags."""
+    words = _fold(keyword).split()
+    if not words:
+        return True
+    fields: list = [job.get("name"), job.get("company"), job.get("techCategory")]
+    for key in ("technologies", "filterTags"):
+        value = job.get(key)
+        if isinstance(value, list):
+            fields += value
+    haystack = " ".join(_fold(str(f)) for f in fields if f)
+    return all(re.search(rf"(?<![a-z0-9]){re.escape(w)}", haystack) for w in words)
+
+
+def _matches_city(job: dict, place: str) -> bool:
+    want = _city_key(place)
+    return any(_city_key(str(job.get(k) or "")) == want for k in ("actualCity", "cityCategory"))
+
+
+def _parse_time(value) -> Optional[datetime]:
+    try:
+        return datetime.fromisoformat(value) if value else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _is_open(job: dict) -> bool:
+    """Paused vacancies, and ones deactivated after they last went live, are closed."""
+    if job.get("isPaused"):
+        return False
+    deactivated = _parse_time(job.get("deactivatedOn"))
+    active_from = _parse_time(job.get("activeFrom"))
+    if deactivated and (active_from is None or deactivated > active_from):
+        return False
+    return True
 
 
 class SwissDevJobsScraper(BaseScraper):
@@ -45,97 +92,63 @@ class SwissDevJobsScraper(BaseScraper):
     async def scrape(
         self, keyword: str, location: str = "Zürich", max_pages: int = 5
     ) -> AsyncGenerator[ScrapedJob, None]:
-        params: dict = {"position": keyword}
-        if location:
-            params["city"] = location
-        search_url = f"{_BASE_URL}/jobs?{urlencode(params)}"
-
-        async with async_playwright() as pw:
-            browser = await pw.chromium.launch(headless=settings.playwright_headless)
-            context = await browser.new_context(
-                user_agent=(
-                    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
-                    "AppleWebKit/537.36 (KHTML, like Gecko) "
-                    "Chrome/124.0.0.0 Safari/537.36"
-                )
-            )
-            page = await context.new_page()
-
-            yielded = 0
-            try:
-                await page.goto(search_url, wait_until="networkidle", timeout=30_000)
-                await page.wait_for_timeout(1000)
-
-                cards = await page.query_selector_all("div[data-test='card-body']")
-                if not cards:
-                    cards = await page.query_selector_all("div[class*='card']")
-
-                for card in cards:
-                    job = await self._parse_card(card)
-                    if job:
-                        yielded += 1
-                        yield job
-
-            except Exception as exc:
-                self._page_error(1, exc, yielded)
-            finally:
-                await browser.close()
-
-    async def _parse_card(self, card) -> Optional[ScrapedJob]:
         try:
-            link_el = await card.query_selector("a[title][href]")
-            if not link_el:
-                return None
-
-            href = await link_el.get_attribute("href") or ""
-
-            # Skip company ads — only real job listings start with /jobs/
-            if not href.startswith("/jobs/"):
-                return None
-
-            slug = href.replace("/jobs/", "")
-            url = f"{_BASE_URL}{href}"
-
-            # Title from link title attribute: "Job Title job in City"
-            raw_title = await link_el.get_attribute("title") or ""
-            title = raw_title.split(" job in ")[0].strip() if " job in " in raw_title else raw_title.strip()
-
-            # Location from title suffix
-            location = "Switzerland"
-            if " job in " in raw_title:
-                location = raw_title.split(" job in ")[-1].strip()
-
-            # Company from URL slug
-            company = _extract_company_from_slug(slug)
-
-            # Salary
-            salary_raw = None
-            for sel in ["span[class*='salary']", "div[class*='salary']"]:
-                salary_el = await card.query_selector(sel)
-                if salary_el:
-                    text = (await salary_el.inner_text()).strip()
-                    if text:
-                        salary_raw = text
-                        break
-
-            description = ""  # filled by Enrich step
-
-            if not title:
-                return None
-
-            return ScrapedJob(
-                title=title,
-                company=company,
-                location=location,
-                description=description,
-                url=url,
-                source=self.source_name,
-                source_job_id=slug,
-                salary_raw=salary_raw,
-            )
+            resp = await self._fetch(_API_URL, headers={"Accept": "application/json"})
+            data = resp.json()
         except Exception as exc:
-            log.warning(f"[swissdevjobs] parse error: {exc}")
+            raise ScraperError(f"{self.source_name}: job list API failed: {exc}") from exc
+        if not isinstance(data, list):
+            raise ScraperError(
+                f"{self.source_name}: job list API returned {type(data).__name__}, not a list"
+            )
+
+        for job in self._select(data, keyword, place_filter(location), max_pages * _PAGE_SIZE):
+            yield job
+
+    def _select(
+        self, data: Iterable, keyword: str, place: str, limit: int
+    ) -> list[ScrapedJob]:
+        jobs: list[ScrapedJob] = []
+        for raw in data:
+            if len(jobs) >= limit:
+                break
+            if not isinstance(raw, dict) or not _is_open(raw):
+                continue
+            if not _matches_keyword(raw, keyword):
+                continue
+            if place and not _matches_city(raw, place):
+                continue
+            job = self._parse_job(raw)
+            if job:
+                jobs.append(job)
+        return jobs
+
+    def _parse_job(self, raw: dict) -> Optional[ScrapedJob]:
+        slug = (raw.get("jobUrl") or "").strip()
+        title = (raw.get("name") or "").strip()
+        if not (slug and title):
             return None
+
+        salary_raw = None
+        low, high = raw.get("annualSalaryFrom"), raw.get("annualSalaryTo")
+        if isinstance(low, (int, float)) and isinstance(high, (int, float)) and low and high:
+            salary_raw = f"CHF {int(low):,}–{int(high):,}".replace(",", "'")
+        elif isinstance(low, (int, float)) and low:
+            salary_raw = f"CHF {int(low):,}+".replace(",", "'")
+
+        return ScrapedJob(
+            title=title,
+            company=(raw.get("company") or "").strip() or "Unknown",
+            location=(raw.get("actualCity") or raw.get("cityCategory") or "Switzerland").strip(),
+            description="",  # filled by the enrich step
+            url=f"{_BASE_URL}/jobs/{slug}",
+            source=self.source_name,
+            source_job_id=slug,
+            salary_raw=salary_raw,
+            employment_type=(raw.get("jobType") or "").strip() or None,
+            remote_ok=True if (raw.get("workplace") or "").lower() == "remote" else None,
+            posted_at=_parse_time(raw.get("activeFrom")),
+        )
 
     async def fetch_full_description(self, source_job_id: str) -> Optional[tuple]:
         """Fetch full JD from the job detail page using Playwright (SPA)."""

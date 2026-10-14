@@ -403,3 +403,208 @@ async def test_fetch_stops_at_once_when_cancelled():
     with pytest.raises(asyncio.CancelledError):
         await asyncio.wait_for(task, timeout=1)
     assert len(calls) == 1
+
+
+# ── rate limits, country-wide locations, retired and empty sources ────────────
+
+
+def _client_answering(*statuses, retry_after=None):
+    """A fake httpx client whose GETs answer `statuses` in turn (last one repeats)."""
+    calls = []
+
+    async def fake_get(url, **kwargs):
+        status = statuses[min(len(calls), len(statuses) - 1)]
+        calls.append(url)
+        resp = MagicMock(status_code=status, headers={})
+        if retry_after is not None:
+            resp.headers = {"retry-after": retry_after}
+        return resp
+
+    return MagicMock(get=fake_get), calls
+
+
+@pytest.mark.asyncio
+async def test_fetch_waits_out_a_429_as_the_host_asks(monkeypatch):
+    import asyncio
+
+    scraper = _scraper()
+    client, calls = _client_answering(429, 200, retry_after="7")
+    scraper._get_client = AsyncMock(return_value=client)
+    scraper._polite_delay = AsyncMock()
+    sleeps = []
+
+    async def fake_sleep(seconds):
+        sleeps.append(seconds)
+
+    monkeypatch.setattr(asyncio, "sleep", fake_sleep)
+    resp = await scraper._fetch("https://example.ch/busy")
+    assert resp.status_code == 200
+    assert len(calls) == 2
+    assert sleeps == [7.0]
+
+
+@pytest.mark.asyncio
+async def test_fetch_reports_a_persistent_429_as_rate_limited(monkeypatch):
+    import asyncio
+
+    from swissjobhunter.scrapers.base import RATE_LIMIT_RETRIES, RateLimitedError
+
+    scraper = _scraper()
+    client, calls = _client_answering(429)
+    scraper._get_client = AsyncMock(return_value=client)
+    scraper._polite_delay = AsyncMock()
+    sleeps = []
+
+    async def fake_sleep(seconds):
+        sleeps.append(seconds)
+
+    monkeypatch.setattr(asyncio, "sleep", fake_sleep)
+    with pytest.raises(RateLimitedError, match="rate limited"):
+        await scraper._fetch("https://example.ch/busy")
+    # Backs off with growing pauses, then gives up without tenacity piling on.
+    assert len(calls) == RATE_LIMIT_RETRIES + 1
+    assert sleeps == sorted(sleeps) and sleeps[0] >= 10
+
+
+@pytest.mark.parametrize(
+    "location, expected",
+    [("Switzerland", ""), (" schweiz ", ""), ("Suisse", ""), ("CH", ""), ("", ""),
+     (None, ""), ("Zürich", "Zürich"), ("Genève", "Genève")],
+)
+def test_place_filter_drops_country_wide_locations(location, expected):
+    from swissjobhunter.scrapers.base import place_filter
+
+    assert place_filter(location) == expected
+
+
+@pytest.mark.asyncio
+async def test_jobs_ch_searches_all_of_switzerland_without_a_location():
+    """jobs.ch answers 'No … jobs in Switzerland' when sent location=Switzerland."""
+    from swissjobhunter.scrapers.jobs_ch import JobsChScraper
+
+    scraper = JobsChScraper()
+    urls = []
+
+    async def fake_fetch(url, **kwargs):
+        urls.append(url)
+        return MagicMock(text=_jobs_ch_page())
+
+    scraper._fetch = fake_fetch  # type: ignore[assignment]
+    assert [j async for j in scraper.scrape("SAP HCM", "Switzerland", 1)] == []
+    assert "term=SAP+HCM" in urls[0]
+    assert "location=" not in urls[0]
+
+
+@pytest.mark.asyncio
+async def test_michael_page_404_search_means_no_matches():
+    from swissjobhunter.scrapers.michael_page import _SEARCH_URL, MichaelPageScraper
+
+    scraper = MichaelPageScraper()
+    urls = []
+
+    async def fake_fetch(url, **kwargs):
+        urls.append(url)
+        return MagicMock(status_code=404 if "search=" in url else 200, text="<html></html>")
+
+    scraper._fetch = fake_fetch  # type: ignore[assignment]
+    assert [j async for j in scraper.scrape("SAP HCM", "Switzerland", 3)] == []
+    assert urls == ["https://www.michaelpage.ch/jobs?search=SAP+HCM", _SEARCH_URL]
+
+
+@pytest.mark.asyncio
+async def test_michael_page_404_everywhere_is_a_broken_source():
+    from swissjobhunter.scrapers.base import ScraperError
+    from swissjobhunter.scrapers.michael_page import MichaelPageScraper
+
+    scraper = MichaelPageScraper()
+
+    async def fake_fetch(url, **kwargs):
+        return MagicMock(status_code=404, text="")
+
+    scraper._fetch = fake_fetch  # type: ignore[assignment]
+    with pytest.raises(ScraperError, match="moved"):
+        [j async for j in scraper.scrape("controller", "Zürich", 1)]
+
+
+@pytest.mark.asyncio
+async def test_indeed_404_says_the_feed_is_gone():
+    from swissjobhunter.scrapers.base import PermanentHTTPError, ScraperError
+    from swissjobhunter.scrapers.indeed_ch import IndeedChScraper
+
+    scraper = IndeedChScraper()
+
+    async def fake_fetch(url, **kwargs):
+        raise PermanentHTTPError(404, url)
+
+    scraper._fetch = fake_fetch  # type: ignore[assignment]
+    with pytest.raises(ScraperError, match="no longer serves its RSS feed"):
+        [j async for j in scraper.scrape("SAP HCM", "Switzerland", 1)]
+
+
+def test_default_sources_leave_out_retired_boards():
+    from swissjobhunter.pipeline import validate_sources
+
+    assert "indeed.ch" not in validate_sources(None)
+    assert "jobs.ch" in validate_sources(None)
+    assert validate_sources(["indeed"]) == ["indeed.ch"]  # still selectable by name
+
+
+def _sdj_job(slug, name, city="Zürich", category="Zurich", **extra):
+    return {
+        "jobUrl": slug, "name": name, "company": "Acme AG", "actualCity": city,
+        "cityCategory": category, "workplace": "hybrid", "jobType": "Full-Time",
+        "annualSalaryFrom": 110000, "annualSalaryTo": 130000, "techCategory": "Java",
+        "technologies": ["Java", "Spring Boot"], "filterTags": ["Backend", "SAP HCM"],
+        "activeFrom": "2026-10-13T00:00:00.000+02:00", "isPaused": False, **extra,
+    }
+
+
+@pytest.mark.asyncio
+async def test_swissdevjobs_matches_keyword_and_city_from_the_api():
+    from swissjobhunter.scrapers.swissdevjobs import SwissDevJobsScraper
+
+    data = [
+        _sdj_job("Acme-AG-Senior-Java-Engineer", "Senior Java Engineer"),
+        _sdj_job("Acme-AG-Java-Dev-Bern", "Java Developer", city="Bern", category="Bern"),
+        _sdj_job("Acme-AG-Rust-Dev", "Rust Developer", technologies=["Rust"], filterTags=[],
+                 techCategory="Rust"),
+        _sdj_job("Acme-AG-Paused", "Java Lead", isPaused=True),
+        _sdj_job("Acme-AG-Closed", "Java Architect", deactivatedOn="2026-10-14T00:00:00.000+02:00"),
+    ]
+    scraper = SwissDevJobsScraper()
+
+    async def fake_fetch(url, **kwargs):
+        assert url.endswith("/api/jobsLight")
+        return MagicMock(json=lambda: data)
+
+    scraper._fetch = fake_fetch  # type: ignore[assignment]
+
+    zurich = [j async for j in scraper.scrape("java", "Zurich", 1)]
+    assert [j.source_job_id for j in zurich] == ["Acme-AG-Senior-Java-Engineer"]
+    job = zurich[0]
+    assert job.url == "https://swissdevjobs.ch/jobs/Acme-AG-Senior-Java-Engineer"
+    assert job.company == "Acme AG" and job.location == "Zürich"
+    assert job.salary_raw == "CHF 110'000–130'000"
+    assert job.posted_at is not None
+
+    nationwide = [j async for j in scraper.scrape("Java", "Switzerland", 1)]
+    assert {j.source_job_id for j in nationwide} == {
+        "Acme-AG-Senior-Java-Engineer", "Acme-AG-Java-Dev-Bern"}
+
+    # Multi-word keywords match across title and tags.
+    assert len([j async for j in scraper.scrape("SAP HCM", "", 1)]) == 2
+
+
+@pytest.mark.asyncio
+async def test_swissdevjobs_api_failure_is_a_failed_source():
+    from swissjobhunter.scrapers.base import PermanentHTTPError, ScraperError
+    from swissjobhunter.scrapers.swissdevjobs import SwissDevJobsScraper
+
+    scraper = SwissDevJobsScraper()
+
+    async def fake_fetch(url, **kwargs):
+        raise PermanentHTTPError(403, url)
+
+    scraper._fetch = fake_fetch  # type: ignore[assignment]
+    with pytest.raises(ScraperError, match="API failed"):
+        [j async for j in scraper.scrape("java", "Zürich", 1)]

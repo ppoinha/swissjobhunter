@@ -37,9 +37,49 @@ class PermanentHTTPError(ScraperError):
         self.url = url
 
 
+class RateLimitedError(ScraperError):
+    """The host kept answering 429 after we backed off as it asked."""
+
+    def __init__(self, url: str) -> None:
+        super().__init__(f"HTTP 429 rate limited for {url} (still limited after backing off)")
+        self.url = url
+
+
 # Endpoint gone, we are blocked, or the request is malformed — retrying these
 # only burns polite-delay seconds to fail the same way.
 PERMANENT_STATUS = frozenset({400, 401, 403, 404, 405, 410, 451})
+
+# A 429 needs a real pause, not the 2–4 s of a transient-error retry: LinkedIn
+# in particular keeps refusing until it has seen a quiet spell.
+RATE_LIMIT_RETRIES = 2
+RATE_LIMIT_BACKOFF = 15.0      # seconds, doubled on each retry, without Retry-After
+RATE_LIMIT_MAX_WAIT = 60.0     # never sleep longer than this on a single 429
+
+# Locations that mean "anywhere in Switzerland". Most boards treat them as a
+# place name, find no place called that, and return nothing, so callers drop
+# the location filter instead.
+_NATIONWIDE = frozenset({
+    "switzerland", "schweiz", "suisse", "svizzera", "svizra", "ch", "swiss",
+    "all of switzerland", "ganze schweiz", "toute la suisse",
+})
+
+
+def is_nationwide(location: Optional[str]) -> bool:
+    """True when `location` names the whole country rather than a place in it."""
+    return (location or "").strip().lower() in _NATIONWIDE
+
+
+def place_filter(location: Optional[str]) -> str:
+    """The location to send as a search filter: '' for blank or country-wide."""
+    location = (location or "").strip()
+    return "" if is_nationwide(location) else location
+
+
+def _retry_after(response: httpx.Response, attempt: int) -> float:
+    """Seconds to wait before retrying a 429, honouring Retry-After when sent."""
+    header = (response.headers.get("retry-after") or "").strip()
+    wait = float(header) if header.isdigit() else RATE_LIMIT_BACKOFF * 2 ** attempt
+    return min(wait, RATE_LIMIT_MAX_WAIT)
 
 
 @dataclass
@@ -134,6 +174,15 @@ class BaseScraper(ABC):
         client = await self._get_client()
         await self._polite_delay()
         response = await client.get(url, **kwargs)
+        for attempt in range(RATE_LIMIT_RETRIES):
+            if response.status_code != 429 or 429 in allow_status:
+                break
+            wait = _retry_after(response, attempt)
+            log.info(f"[{self.source_name}] 429 rate limited; waiting {wait:.0f}s")
+            await asyncio.sleep(wait)
+            response = await client.get(url, **kwargs)
+        if response.status_code == 429 and 429 not in allow_status:
+            raise RateLimitedError(url)
         if response.status_code in allow_status:
             return response
         if response.status_code in PERMANENT_STATUS:

@@ -322,7 +322,7 @@ original project, which used to call an LLM API. Claude now follows them directl
 ## Job boards
 
 The boards, URLs and parsing are those of the original project. Status as verified on
-2026-09-29:
+2026-09-29, updated 2026-10-14:
 
 | Board | Coverage | Method | Status |
 |---|---|---|---|
@@ -330,13 +330,18 @@ The boards, URLs and parsing are those of the original project. Status as verifi
 | `jobscout24.ch` | JobCloud, 2nd largest | Search page → JSON-LD on each detail page (full descriptions, slower) | ✅ — search URL fixed, see below |
 | `jobup.ch` | French-speaking CH | Public search API; description from the detail page | ✅ — keyword parameter fixed; brief 403s after bursts |
 | `züri.jobs` | Zürich aggregator | HTML listing; description from the detail page | ✅ |
-| `linkedin.com` | LinkedIn guest search | Guest HTML API; description via the guest posting API | ✅ |
-| `michael-page.ch` | Recruiter, senior roles | Server-rendered listing (client company hidden) | ✅ — keyword parameter fixed |
-| `swissdevjobs.ch` | IT jobs with salaries | Headless Chromium | ⚠️ Cloudflare bot challenge for headless browsers from data-centre IPs; may work from a home connection |
+| `linkedin.com` | LinkedIn guest search | Guest HTML API; description via the guest posting API | ✅ — a 429 rate limit is waited out (Retry-After, else 15 s then 30 s) before the source is reported failed |
+| `michael-page.ch` | Recruiter, senior roles | Server-rendered listing (client company hidden) | ✅ — keyword parameter fixed; a search with no matches answers 404, now reported as 0 jobs |
+| `swissdevjobs.ch` | IT jobs with salaries | The site's job-list JSON API, filtered locally; description via headless Chromium | ✅ search (switched from headless Chromium, which returned 0 results); detail pages may hit a Cloudflare challenge |
 | `efinancialcareers.ch` | Finance / banking | Headless Chromium | ⚠️ The site showed a maintenance page during verification, so this scraper is unverified |
-| `indeed.ch` | Indeed CH | RSS feed | ❌ Blocked by Cloudflare (HTTP 403); unchanged from the original |
+| `indeed.ch` | Indeed CH | RSS feed | ❌ Indeed withdrew the feed (HTTP 404 on every query). Not searched unless named |
 
 A failing board is always reported as **failed** with its error, never as "0 jobs".
+
+A location of "Switzerland" (or Schweiz, Suisse, Svizzera, CH) searches the whole
+country: it is not sent to the boards as a place, because jobs.ch and others treat it
+as an unknown town and return nothing (jobs.ch: 0 "SAP HCM" jobs "in Switzerland",
+48 without a location).
 Claude is instructed to tell you which boards failed.
 
 **Fixes made while building this server.** Three boards had changed their search

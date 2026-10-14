@@ -193,9 +193,10 @@ async def search_jobs(
     ctx: Context,
     location: Annotated[Optional[str], Field(
         description="Swiss city or region, e.g. 'Zürich', 'Basel', 'Genève'. "
-                    "Empty string searches all of Switzerland. Defaults to the server's DEFAULT_LOCATION.")] = None,
+                    "Empty string or 'Switzerland' searches the whole country. Defaults to the server's DEFAULT_LOCATION.")] = None,
     sources: Annotated[Optional[list[str]], Field(
-        description="Job boards to search (see list_sources). Default: all.")] = None,
+        description="Job boards to search (see list_sources). Default: all except "
+                    "retired ones (indeed.ch).")] = None,
     max_pages: Annotated[int, Field(
         ge=1, le=10, description="Result pages per source and keyword (about 10–25 jobs per page).")] = 1,
     time_budget_seconds: Annotated[Optional[int], Field(

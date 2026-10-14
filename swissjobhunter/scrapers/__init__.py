@@ -27,8 +27,15 @@ SCRAPER_REGISTRY: dict[str, type[BaseScraper]] = {
 
 ALL_SOURCES = list(SCRAPER_REGISTRY.keys())
 
+# Sources searched when the caller names none. indeed.ch is left out: its RSS
+# feed is gone (HTTP 404), so including it only adds a failure to every search.
+# It can still be asked for by name.
+RETIRED_SOURCES = frozenset({"indeed.ch"})
+DEFAULT_SOURCES = [s for s in ALL_SOURCES if s not in RETIRED_SOURCES]
+
 __all__ = [
     "BaseScraper", "ScrapedJob", "SCRAPER_REGISTRY", "ALL_SOURCES",
+    "DEFAULT_SOURCES", "RETIRED_SOURCES",
     "JobsChScraper", "JobScout24Scraper", "SwissDevJobsScraper", "IndeedChScraper",
     "JobupChScraper", "ZuriJobsScraper", "EFinancialCareersScraper",
     "LinkedInRssScraper", "MichaelPageScraper",

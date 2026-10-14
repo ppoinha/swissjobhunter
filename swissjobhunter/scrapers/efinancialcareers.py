@@ -12,7 +12,7 @@ from urllib.parse import quote_plus
 from playwright.async_api import async_playwright
 
 from ..config import settings
-from .base import BaseScraper, ScrapedJob
+from .base import BaseScraper, ScrapedJob, place_filter
 
 log = logging.getLogger(__name__)
 
@@ -45,7 +45,8 @@ class EFinancialCareersScraper(BaseScraper):
             yielded = 0
             try:
                 for page_num in range(1, max_pages + 1):
-                    loc_param = f"&location={quote_plus(location)}" if location else ""
+                    place = place_filter(location)
+                    loc_param = f"&location={quote_plus(place)}" if place else ""
                     url = (
                         f"{_SEARCH_URL}/{slug}"
                         f"?q={quote_plus(keyword)}{loc_param}"

@@ -1,5 +1,11 @@
 """
 Scraper for Indeed Switzerland — uses the public RSS feed.
+
+Indeed has since withdrawn the feed: /rss now answers 404 for every query (and
+Cloudflare-blocked it with 403 before that). The scraper is kept so the source
+can still be selected by name if the feed comes back, but it is left out of the
+default source list, and a 404 is reported as the feed being gone rather than
+as an opaque fetch failure.
 """
 from __future__ import annotations
 
@@ -9,7 +15,7 @@ import xml.etree.ElementTree as ET
 from typing import AsyncGenerator, Optional
 from urllib.parse import urlencode
 
-from .base import BaseScraper, ScrapedJob, ScraperError
+from .base import BaseScraper, PermanentHTTPError, ScrapedJob, ScraperError
 
 log = logging.getLogger(__name__)
 
@@ -33,6 +39,13 @@ class IndeedChScraper(BaseScraper):
             url = f"{_RSS_URL}?{urlencode(params)}"
             try:
                 resp = await self._fetch(url)
+            except PermanentHTTPError as exc:
+                if exc.status_code in (404, 410):
+                    raise ScraperError(
+                        f"indeed.ch: Indeed no longer serves its RSS feed (HTTP {exc.status_code}); "
+                        "this source cannot return jobs"
+                    ) from exc
+                raise ScraperError(f"indeed.ch RSS fetch failed: {exc}") from exc
             except Exception as exc:
                 raise ScraperError(f"indeed.ch RSS fetch failed (page {page_num + 1}): {exc}")
 

@@ -596,6 +596,29 @@ async def test_swissdevjobs_matches_keyword_and_city_from_the_api():
 
 
 @pytest.mark.asyncio
+async def test_swissdevjobs_mixed_timezone_timestamps_do_not_fail_the_source():
+    from swissjobhunter.scrapers.swissdevjobs import SwissDevJobsScraper
+
+    data = [
+        # activeFrom carries an offset, deactivatedOn does not (and the reverse).
+        _sdj_job("Acme-AG-Reopened", "Java Lead", deactivatedOn="2026-10-01T00:00:00"),
+        _sdj_job("Acme-AG-Closed-Naive", "Java Architect", deactivatedOn="2026-10-20T00:00:00"),
+        _sdj_job("Acme-AG-Closed-Z", "Java Architect", deactivatedOn="2026-10-20T00:00:00Z"),
+        _sdj_job("Acme-AG-Naive-Active", "Java Dev", activeFrom="2026-10-13T00:00:00",
+                 deactivatedOn="2026-10-01T00:00:00Z"),
+    ]
+    scraper = SwissDevJobsScraper()
+
+    async def fake_fetch(url, **kwargs):
+        return MagicMock(json=lambda: data)
+
+    scraper._fetch = fake_fetch  # type: ignore[assignment]
+
+    jobs = [j async for j in scraper.scrape("java", "Zurich", 1)]
+    assert {j.source_job_id for j in jobs} == {"Acme-AG-Reopened", "Acme-AG-Naive-Active"}
+
+
+@pytest.mark.asyncio
 async def test_swissdevjobs_api_failure_is_a_failed_source():
     from swissjobhunter.scrapers.base import PermanentHTTPError, ScraperError
     from swissjobhunter.scrapers.swissdevjobs import SwissDevJobsScraper

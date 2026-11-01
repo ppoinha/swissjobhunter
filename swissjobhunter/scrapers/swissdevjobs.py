@@ -13,7 +13,7 @@ from __future__ import annotations
 import logging
 import re
 import unicodedata
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import AsyncGenerator, Iterable, Optional
 
 from playwright.async_api import async_playwright
@@ -69,10 +69,18 @@ def _matches_city(job: dict, place: str) -> bool:
 
 
 def _parse_time(value) -> Optional[datetime]:
+    """Parse an ISO timestamp as an aware UTC datetime.
+
+    The API mixes offset-carrying ("...+02:00", "...Z") and offset-less values,
+    so a bare timestamp is taken as UTC to keep every comparison aware-vs-aware.
+    """
     try:
-        return datetime.fromisoformat(value) if value else None
-    except (TypeError, ValueError):
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00")) if value else None
+    except (AttributeError, TypeError, ValueError):
         return None
+    if parsed is None:
+        return None
+    return parsed.replace(tzinfo=timezone.utc) if parsed.tzinfo is None else parsed.astimezone(timezone.utc)
 
 
 def _is_open(job: dict) -> bool:

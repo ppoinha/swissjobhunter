@@ -21,7 +21,7 @@ HEADERS = {"Accept": "application/json, text/event-stream", "Content-Type": "app
 def listen_like_the_container(monkeypatch):
     # The image sets MCP_HOST=0.0.0.0. Listening on 127.0.0.1 instead makes the
     # SDK reject any Host header but localhost (421) — right for a local-only
-    # server, but then http://tvdesktop:8000 from another PC would not work.
+    # server, but then http://my-server:8000 from another PC would not work.
     monkeypatch.setattr(settings, "mcp_host", "0.0.0.0")
 
 
@@ -36,7 +36,7 @@ async def test_requests_without_the_token_are_rejected(auth):
     inner = _inner(app)
     async with inner.router.lifespan_context(inner):
         transport = httpx.ASGITransport(app=app)
-        async with httpx.AsyncClient(transport=transport, base_url="http://tvdesktop:8000") as http:
+        async with httpx.AsyncClient(transport=transport, base_url="http://my-server:8000") as http:
             headers = {**HEADERS, **({"Authorization": auth} if auth else {})}
             response = await http.post("/mcp", json=INIT, headers=headers)
     assert response.status_code == 401
@@ -48,7 +48,7 @@ async def test_requests_with_the_token_reach_the_server_by_lan_hostname():
     inner = _inner(app)
     async with inner.router.lifespan_context(inner):
         transport = httpx.ASGITransport(app=app)
-        async with httpx.AsyncClient(transport=transport, base_url="http://tvdesktop:8000") as http:
+        async with httpx.AsyncClient(transport=transport, base_url="http://my-server:8000") as http:
             response = await http.post("/mcp", json=INIT,
                                        headers={**HEADERS, "Authorization": f"Bearer {TOKEN}"})
     assert response.status_code == 200

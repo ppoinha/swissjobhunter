@@ -8,7 +8,7 @@
 #   MCP_AUTH_TOKEN  shared secret clients must send — required once reachable
 #                   from other machines
 #   MCP_BIND        127.0.0.1 (default) = this machine only;
-#                   0.0.0.0 = reachable on your network, e.g. http://tvdesktop:8000/mcp
+#                   0.0.0.0 = reachable on your network, e.g. http://my-server:8000/mcp
 #   SJH_IMAGE       image to run; set to swissjobhunter-mcp to use a local build
 #
 # For stdio mode (Claude Desktop launching the container itself) you don't need

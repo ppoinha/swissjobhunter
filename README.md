@@ -46,8 +46,12 @@ Windows/macOS). There are two ways to get the image.
 [*Publish Docker Image*](.github/workflows/docker-publish.yml) workflow builds the
 image for amd64 and arm64 on every push to `main` (tag `:latest`) and on every
 release tag `v*` (tag `:v1.2.3`), and pushes it to the GitHub Container Registry.
-It runs on GitHub-hosted runners, like CI. The first build takes around 20 minutes
-because arm64 is built under emulation; later builds reuse cached layers.
+It runs on GitHub-hosted runners (`ubuntu-latest`), like CI; the arm64 variant is
+built under QEMU emulation. The first build takes around 20 minutes; later builds
+reuse cached layers. Because the repository is private, the runs use your GitHub
+Actions minutes. To run them on your own machine instead, change `runs-on` in
+[`docker-publish.yml`](.github/workflows/docker-publish.yml) and
+[`ci.yml`](.github/workflows/ci.yml) back to `self-hosted`.
 It logs in with the workflow's own token. If the run stops at *Log in to GitHub
 Container Registry* with `denied`, create a personal access token (classic) with
 the `write:packages` scope and add it as the repository secret `GHCR_TOKEN`
@@ -61,10 +65,21 @@ docker tag ghcr.io/ppoinha/swissjobhunter-mcp:latest swissjobhunter-mcp   # shor
 ```
 
 To update later, run the same two commands again (or `docker compose pull` in HTTP
-mode). New GHCR packages are private by default: either make the package public
-(GitHub → your profile → *Packages* → `swissjobhunter-mcp` → *Package settings* →
-*Change visibility*), or log in first with a personal access token that has the
-`read:packages` scope: `docker login ghcr.io -u <github-user>`.
+mode, then `docker compose up -d`).
+
+**Pulling a private image.** New GHCR packages are private by default, and so is this
+one while the repository is private. `docker pull` and `docker compose pull` then fail
+with `error from registry: unauthorized` until the machine has logged in. Either make
+the package public (GitHub → your profile → *Packages* → `swissjobhunter-mcp` →
+*Package settings* → *Change visibility*), or log in once on every machine that pulls
+it, with a personal access token (classic) that has only the `read:packages` scope:
+
+```bash
+docker login ghcr.io -u <github-user>   # paste the token when asked for the password
+```
+
+Docker stores the login, so this is a one-off per machine (repeat it if the token
+expires or is revoked).
 
 **Option B: build it yourself.**
 
@@ -199,6 +214,9 @@ reachable as `\\tvdesktop`, and use it from Claude on your own PC. What changes:
    docker compose logs      # should end with "Uvicorn running on http://0.0.0.0:8000"
    ```
 
+   If `docker compose pull` says `unauthorized`, the image is private: run
+   `docker login ghcr.io -u <github-user>` first (see
+   [Pulling a private image](#quick-start)).
 4. Allow the port through Windows Firewall, for private networks only. Run this in
    an administrator PowerShell:
 
@@ -259,6 +277,18 @@ server like this.
 **Checking the connection.** `curl.exe http://tvdesktop:8000/mcp` from your PC should
 answer `401 unauthorized`. That means the server is reachable and the token check
 is working. A timeout means the firewall or the name is the problem.
+
+**Updating the server.** On `tvdesktop`, in the folder with `docker-compose.yml`, run
+`docker compose pull` and then `docker compose up -d`. Clients reconnect on their own,
+or reconnect them by hand (in Claude Code: `/mcp`).
+
+**Troubleshooting a rejected sign-in.** An error like *Dynamic Client Registration
+rejected (HTTP 401) … Send 'Authorization: Bearer …'* means the client connected
+without the `Authorization` header, so the server answered 401 and the client then
+tried an OAuth sign-in the server doesn't offer. Nothing is wrong with the server:
+check that the client's saved configuration includes the header
+(`Authorization: Bearer <your token>`, the same value as `MCP_AUTH_TOKEN`) and
+reconnect.
 
 **Not on the network?** This setup only works at home. To reach it from outside,
 put both machines on a private network such as [Tailscale](https://tailscale.com)
@@ -322,11 +352,11 @@ original project, which used to call an LLM API. Claude now follows them directl
 ## Job boards
 
 The boards, URLs and parsing are those of the original project. Status as verified on
-2026-09-29, updated 2026-10-14:
+2026-09-29, updated 2026-10-14 (jobs.ch 2026-12-12):
 
 | Board | Coverage | Method | Status |
 |---|---|---|---|
-| `jobs.ch` | Largest Swiss board | Search page JSON-LD + result cards; description from the detail page | ✅ |
+| `jobs.ch` | Largest Swiss board | Search page's embedded app state (`__INIT__`) + result cards, with the old JSON-LD list as a fallback; description from the detail page | ✅ — fixed 2026-12-12, see below |
 | `jobscout24.ch` | JobCloud, 2nd largest | Search page → JSON-LD on each detail page (full descriptions, slower) | ✅ — search URL fixed, see below |
 | `jobup.ch` | French-speaking CH | Public search API; description from the detail page | ✅ — keyword parameter fixed; brief 403s after bursts |
 | `züri.jobs` | Zürich aggregator | HTML listing; description from the detail page | ✅ |
@@ -337,6 +367,14 @@ The boards, URLs and parsing are those of the original project. Status as verifi
 | `indeed.ch` | Indeed CH | RSS feed | ❌ Indeed withdrew the feed (HTTP 404 on every query). Not searched unless named |
 
 A failing board is always reported as **failed** with its error, never as "0 jobs".
+
+**jobs.ch (December 2026).** jobs.ch removed the JSON-LD `JobPosting` list from its
+search pages, so every search failed with *no JobPosting ItemList in search page*.
+The results are still embedded in the page's inline `__INIT__` app state
+(`vacancy.results.main.results`): id, title, company, place, workload and the exact
+publication time. The scraper now reads that first, takes place and workload from the
+visible result cards when present, and keeps the JSON-LD reader as a fallback. A page
+with neither is still reported as a broken board.
 
 A location of "Switzerland" (or Schweiz, Suisse, Svizzera, CH) searches the whole
 country: it is not sent to the boards as a place, because jobs.ch and others treat it
@@ -444,8 +482,9 @@ UID 1000, so that folder must be writable by UID 1000.
 ## Limits and considerations
 
 - **Scraping is fragile by nature.** Boards change their markup and parameters
-  without notice (three had when this server was built). Run `pytest -m live` or
-  the *Scraper Health Check* workflow to find out quickly.
+  without notice (three had when this server was built, and jobs.ch changed its page
+  again in December 2026). Run `pytest -m live` or the *Scraper Health Check*
+  workflow to find out quickly.
 - **Rate limits and anti-bot measures.** jobs.ch, JobScout24 and jobup.ch (all
   JobCloud) briefly answer HTTP 403 after bursts of requests. Keep the polite delays
   and avoid very large searches. Cloudflare blocks Indeed and headless-browser access
@@ -499,10 +538,11 @@ from inside the image, checks that the server answers an MCP handshake over stdi
 and that the bundled Chromium starts.
 
 Everything runs in Linux containers, and each step is a single plain `docker`
-command (the container-side logic lives in [`ci/`](ci)). The same workflow therefore
-works on a **Windows** runner (PowerShell, Docker Desktop with Linux containers) and on
-a **Linux or macOS** runner (bash), on **amd64 or arm64**, and tests the runner's own
-architecture. The runner needs:
+command (the container-side logic lives in [`ci/`](ci)). The workflows run on
+GitHub-hosted `ubuntu-latest` runners. If you switch them to a **self-hosted** runner,
+the same steps also work on a Windows runner (PowerShell, Docker Desktop with Linux
+containers) or a Linux/macOS one (bash), on amd64 or arm64, and test the runner's own
+architecture. A self-hosted runner needs:
 
 - Docker, usable by the runner's user (Docker Desktop on Windows/macOS)
 - Outbound HTTPS to GitHub, PyPI, Docker Hub and the Playwright CDN
@@ -510,9 +550,14 @@ architecture. The runner needs:
 No Python is needed on the runner itself. `.gitattributes` keeps LF line endings on
 Windows checkouts, which the container scripts need.
 
-Pull requests from forks are skipped, so outside code never runs on your machine.
+Pull requests from forks are skipped. (Keep that if you move back to a self-hosted
+runner, so outside code never runs on your machine.)
 The live board checks ([`scraper-health.yml`](.github/workflows/scraper-health.yml))
 stay manual.
+
+The image build installs `libatomic1` before `playwright install --with-deps`:
+Playwright's bundled Node needs it, and a build without cached layers (as on a fresh
+GitHub-hosted runner) fails with exit code 127 without it.
 
 ### Layout
 

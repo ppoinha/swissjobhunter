@@ -130,6 +130,105 @@ async def test_jobs_ch_stops_when_the_site_wraps_back_to_page_one():
     assert len(calls) == 2  # page 2 came back as page 1, so we stopped there
 
 
+def _jobs_ch_state_page(*ids: str, cards: bool = True) -> str:
+    """
+    Build a jobs.ch search page in its current shape (since Dec 2026): no
+    JSON-LD job list, the hits live in the inline `__INIT__` app state, plus
+    one result card per hit.
+    """
+    records = []
+    card_html = []
+    for n, uuid in enumerate(ids):
+        title = f"Head of HR Systems {n}"
+        records.append({
+            "id": uuid,
+            "title": title,
+            "company": {"id": "1", "name": "Acme AG"},
+            "place": "Zurich" if not n else "Basel",
+            "locations": [{"city": "Zurich", "countryCode": "CH"}],
+            "employmentGrades": [80, 100] if not n else [100, 100],
+            "initialPublicationDate": "2026-12-01T08:00:00+01:00",
+            "publicationDate": "2026-12-02T09:30:00+01:00",
+            "isBoosted": False,
+        })
+        card_html.append(
+            f'<div data-cy="serp-item">'
+            f'<a data-cy="job-link" href="/en/vacancies/detail/{uuid}/">{title}</a>'
+            f"<div><span>Place of work:</span><p>Zug</p></div>"
+            f"<div><span>Workload:</span><p>60 - 80%</p></div>"
+            f"</div>"
+        )
+    state = {
+        "vacancy": {"results": {"main": {
+            "results": records,
+            "meta": {"numPages": 1, "totalHits": len(ids)},
+        }}},
+    }
+    ld = json.dumps([{"@type": "WebSite", "name": "jobs.ch"},
+                     {"@type": "BreadcrumbList", "itemListElement": []}])
+    script = (
+        f'__GLOBAL__ = {{"x": 1}};\n__INIT__ = {json.dumps(state)};\n'
+        f"__LOCALE__ = \"en\";"
+    )
+    return (
+        f'<html><head><script type="application/ld+json">{ld}</script></head>'
+        f"<body>{''.join(card_html) if cards else ''}<script>{script}</script></body></html>"
+    )
+
+
+@pytest.mark.asyncio
+async def test_jobs_ch_parses_the_embedded_state_without_json_ld():
+    from swissjobhunter.scrapers.jobs_ch import JobsChScraper
+
+    jobs = JobsChScraper()._parse_search_page(_jobs_ch_state_page(_UUID_A, _UUID_B))
+    assert [j.source_job_id for j in jobs] == [_UUID_A, _UUID_B]
+    job = jobs[0]
+    assert job.title == "Head of HR Systems 0"
+    assert job.company == "Acme AG"
+    assert job.url == f"https://www.jobs.ch/en/vacancies/detail/{_UUID_A}/"
+    # The card wins for place and workload, as with the JSON-LD path.
+    assert job.location == "Zug"
+    assert job.employment_type == "60–80%"
+    assert job.posted_at is not None and (job.posted_at.month, job.posted_at.day) == (12, 2)
+    assert job.description == ""
+
+
+@pytest.mark.asyncio
+async def test_jobs_ch_state_falls_back_to_record_place_and_grades_without_cards():
+    from swissjobhunter.scrapers.jobs_ch import JobsChScraper
+
+    html = _jobs_ch_state_page(_UUID_A, _UUID_B, cards=False)
+    jobs = JobsChScraper()._parse_search_page(html)
+    assert [j.location for j in jobs] == ["Zürich", "Basel"]
+    assert [j.employment_type for j in jobs] == ["80–100%", "100%"]
+
+
+@pytest.mark.asyncio
+async def test_jobs_ch_empty_state_results_mean_nothing_found():
+    from swissjobhunter.scrapers.jobs_ch import JobsChScraper
+
+    assert JobsChScraper()._parse_search_page(_jobs_ch_state_page()) == []
+
+
+@pytest.mark.asyncio
+async def test_jobs_ch_state_pages_stop_when_the_site_wraps_back_to_page_one():
+    from swissjobhunter.scrapers.jobs_ch import _PAGE_SIZE, JobsChScraper
+
+    scraper = JobsChScraper()
+    ids = [f"550e8400-e29b-41d4-a716-4466554400{n:02d}" for n in range(_PAGE_SIZE)]
+    page = _jobs_ch_state_page(*ids)
+    calls = []
+
+    async def fake_fetch(url, **kwargs):
+        calls.append(url)
+        return MagicMock(text=page, status_code=200)
+
+    scraper._fetch = fake_fetch  # type: ignore[assignment]
+    jobs = [j async for j in scraper.scrape("hr", "Zürich", max_pages=10)]
+    assert [j.source_job_id for j in jobs] == ids
+    assert len(calls) == 2
+
+
 @pytest.mark.asyncio
 async def test_jobs_ch_detail_404_reports_an_expired_vacancy():
     from swissjobhunter.scrapers.jobs_ch import JobsChScraper

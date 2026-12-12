@@ -46,7 +46,7 @@ Windows/macOS). There are two ways to get the image.
 [*Publish Docker Image*](.github/workflows/docker-publish.yml) workflow builds the
 image for amd64 and arm64 on every push to `main` (tag `:latest`) and on every
 release tag `v*` (tag `:v1.2.3`), and pushes it to the GitHub Container Registry.
-It runs on the self-hosted runner, like CI. The first build takes around 20 minutes
+It runs on GitHub-hosted runners, like CI. The first build takes around 20 minutes
 because arm64 is built under emulation; later builds reuse cached layers.
 It logs in with the workflow's own token. If the run stops at *Log in to GitHub
 Container Registry* with `denied`, create a personal access token (classic) with
@@ -493,7 +493,7 @@ trying the tools by hand:
 ### Continuous integration
 
 [`ci.yml`](.github/workflows/ci.yml) runs on every push to `main` and every pull
-request, on a **self-hosted runner**. It lints and runs the offline tests inside
+request, on **GitHub-hosted runners**. It lints and runs the offline tests inside
 `python:3.11-slim` and `python:3.12-slim` containers, builds the Docker image, and,
 from inside the image, checks that the server answers an MCP handshake over stdio
 and that the bundled Chromium starts.

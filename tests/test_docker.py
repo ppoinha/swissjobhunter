@@ -74,14 +74,13 @@ def test_publish_workflow_builds_amd64_and_arm64_on_main():
     on = workflow[True]  # YAML 1.1 reads the `on:` key as True
     assert on["push"]["branches"] == ["main"] and "v*" in on["push"]["tags"]
     job = workflow["jobs"]["publish"]
-    # Private repo: GitHub-hosted minutes are not available, use the own runner.
-    assert job["runs-on"] == "self-hosted"
+    assert job["runs-on"] == "ubuntu-latest"
     build = next(s["run"] for s in job["steps"] if s.get("name", "").startswith("Build and push"))
     assert "--platform linux/amd64,linux/arm64" in build and "--push" in build
 
 
 def _ci_run_commands() -> list[str]:
-    """Run commands of the workflows that execute on the self-hosted runner."""
+    """Run commands of the CI and image-publish workflows."""
     import yaml
 
     commands = []

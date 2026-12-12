@@ -8,10 +8,8 @@ name: Publish Docker Image
 #   release tag v1.2.3 → :v1.2.3
 #   manual run        → same as the branch/tag it is run on
 #
-# Runs on the self-hosted runner (the repository is private, so GitHub-hosted
-# minutes are not used). Docker Desktop builds the arm64 variant under its
-# built-in emulation. Like ci.yml, every step is one plain `docker` command so
-# it works under PowerShell (Windows) and bash (Linux/macOS).
+# Runs on GitHub-hosted runners (ubuntu-latest). The arm64 variant is built
+# under QEMU emulation, set up by the first step.
 on:
   push:
     branches: [main]
@@ -32,7 +30,7 @@ concurrency:
 jobs:
   publish:
     name: Build & push to GHCR (amd64 + arm64)
-    runs-on: self-hosted
+    runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write  # required to push to ghcr.io
@@ -47,17 +45,18 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
+      - name: Set up QEMU (arm64 emulation)
+        uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
+
       - name: Log in to GitHub Container Registry
-        # Token as an argument, not piped: Windows PowerShell 5.1 appends "\r\n"
-        # to piped input, which corrupts --password-stdin. The value is masked in
-        # the log, and the default token expires when the job ends.
-        run: docker login ghcr.io --username ${{ github.actor }} --password ${{ env.REGISTRY_TOKEN }}
+        run: echo "$REGISTRY_TOKEN" | docker login ghcr.io --username ${{ github.actor }} --password-stdin
 
       - name: Create multi-platform builder
         # The default Docker Desktop builder can't always build several
         # platforms at once; a docker-container builder can. It is removed at
-        # the end of every run so its build state never piles up on the
-        # runner's disk (fails harmlessly if a crashed run left one behind).
+        # the end of every run (fails harmlessly if one is left behind).
         continue-on-error: true
         run: docker buildx create --name sjh-multiarch --driver docker-container --bootstrap
 

@@ -11,20 +11,16 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
-# Everything runs inside Linux containers, so the self-hosted runner only needs
-# Docker. Each step is a single plain `docker` command (GitHub expressions, no
-# shell variables, pipes or heredocs), so the same workflow runs under
-# PowerShell on a Windows runner and bash on a Linux/macOS runner, on amd64 or
-# arm64. The container-side logic lives in ci/.
+# Runs on GitHub-hosted runners (ubuntu-latest). Everything runs inside Linux
+# containers; the container-side logic lives in ci/.
 jobs:
   test:
     name: Tests (Python ${{ matrix.python-version }})
-    # Pull requests from forks never run on the self-hosted runner: their code
-    # would execute on your machine.
+    # Pull requests from forks are skipped.
     if: >-
       github.event_name != 'pull_request' ||
       github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: self-hosted
+    runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
@@ -42,7 +38,7 @@ jobs:
     if: >-
       github.event_name != 'pull_request' ||
       github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: self-hosted
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
 

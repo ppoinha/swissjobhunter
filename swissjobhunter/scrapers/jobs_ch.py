@@ -4,16 +4,20 @@ Scraper for jobs.ch — Switzerland's largest job board.
 Reads the server-rendered search page: the private JSON API this used to call
 (/api/v1/public/search) was withdrawn and now answers 410 Gone.
 
-Each search page carries the results twice, and neither copy alone is enough:
+Each search page carries the results in more than one form:
 
-  * a JSON-LD ItemList of JobPosting nodes — reliable ids, titles, companies
-    and exact posting timestamps, but the city is filled in barely a third of
-    the time and the description is a generated stub;
+  * the app's embedded state (`__INIT__ = {...}` in an inline script), whose
+    `vacancy.results.main.results` holds one record per hit — id, title,
+    company, place, workload grades and exact publication timestamps. This is
+    the primary source since jobs.ch dropped the JSON-LD job list (Dec 2026);
+  * formerly, a JSON-LD ItemList of JobPosting nodes — still read as a
+    fallback in case it comes back, but the city was filled in barely a third
+    of the time and the description was a generated stub;
   * the visible result cards — the real "Place of work" and "Workload" for
     every hit, keyed by the same vacancy UUID.
 
-So we parse both and join them on the UUID. Full descriptions still come from
-the detail pages via `fetch_full_description` (the `enrich` step).
+We parse the records and join the cards onto them by UUID. Full descriptions
+still come from the detail pages via `fetch_full_description` (`enrich`).
 """
 from __future__ import annotations
 
@@ -102,23 +106,114 @@ class JobsChScraper(BaseScraper):
         """
         Parse one search page into jobs.
 
-        Raises ValueError when the page carries no JobPosting ItemList at all —
-        that means the markup changed under us, which the caller must report as
-        a broken source rather than as an empty result set. An ItemList that is
-        present but empty is a genuine "nothing found" and returns [].
+        Raises ValueError when the page carries neither the embedded result
+        state nor a JobPosting ItemList — that means the markup changed under
+        us, which the caller must report as a broken source rather than as an
+        empty result set. A result list that is present but empty is a genuine
+        "nothing found" and returns [].
         """
         soup = BeautifulSoup(html, "lxml")
-        items = self._json_ld_postings(soup)
-        if items is None:
-            raise ValueError("no JobPosting ItemList in search page")
-
         cards = self._result_cards(soup)
+
+        records = self._state_vacancies(soup)
+        if records is not None:
+            parse, items = self._parse_state_vacancy, records
+        else:
+            items = self._json_ld_postings(soup)
+            if items is None:
+                raise ValueError(
+                    "no job data in search page (neither __INIT__ results nor JSON-LD ItemList)"
+                )
+            parse = self._parse_posting
+
         jobs = []
         for item in items:
-            job = self._parse_posting(item, cards)
+            job = parse(item, cards)
             if job:
                 jobs.append(job)
         return jobs
+
+    def _state_vacancies(self, soup: BeautifulSoup) -> Optional[list[dict]]:
+        """
+        Return the vacancy records from the embedded `__INIT__` state, or None
+        if the page has no such state (or it no longer holds a result list).
+        """
+        decoder = json.JSONDecoder()
+        for script in soup.find_all("script"):
+            text = script.string or ""
+            start = text.find("__INIT__ = ")
+            if start < 0:
+                continue
+            try:
+                state, _ = decoder.raw_decode(text, start + len("__INIT__ = "))
+            except ValueError:
+                return None
+            results = (
+                (((state.get("vacancy") or {}).get("results") or {}).get("main") or {})
+                .get("results")
+                if isinstance(state, dict) else None
+            )
+            if not isinstance(results, list):
+                return None
+            return [r for r in results if isinstance(r, dict)]
+        return None
+
+    def _parse_state_vacancy(
+        self, record: dict, cards: dict[str, dict[str, str]]
+    ) -> Optional[ScrapedJob]:
+        try:
+            job_id = (record.get("id") or "").strip()
+            title = (record.get("title") or "").strip()
+            if not (title and _UUID_RE.fullmatch(job_id)):
+                return None
+
+            card = cards.get(job_id.lower(), {})
+            company = ((record.get("company") or {}).get("name") or "").strip()
+
+            location = card.get("Place of work", "").strip() or (record.get("place") or "").strip()
+            if not location:
+                for loc in record.get("locations") or []:
+                    if isinstance(loc, dict) and loc.get("city"):
+                        location = loc["city"].strip()
+                        break
+            location = location or "Switzerland"
+            location = location.replace("Zurich", "Zürich").replace(", CH", "").strip()
+
+            # Same "80–100%" rendering as the card's Workload / the old API.
+            employment_type: Optional[str] = None
+            if workload := card.get("Workload", "").strip():
+                employment_type = re.sub(r"\s*[–-]\s*", "–", workload)
+            else:
+                grades = [g for g in record.get("employmentGrades") or [] if isinstance(g, int)]
+                if grades:
+                    low, high = min(grades), max(grades)
+                    employment_type = f"{low}%" if low == high else f"{low}–{high}%"
+
+            posted_at: Optional[datetime] = None
+            for key in ("publicationDate", "initialPublicationDate"):
+                if ts := record.get(key):
+                    try:
+                        posted_at = datetime.fromisoformat(ts)
+                        break
+                    except ValueError:
+                        continue
+
+            return ScrapedJob(
+                title=title,
+                company=company,
+                location=location,
+                description="",  # the state carries none; `enrich` fetches it
+                url=f"{_DETAIL_BASE}{job_id}/",
+                source=self.source_name,
+                source_job_id=job_id,
+                salary_raw=None,
+                employment_type=employment_type,
+                posted_at=posted_at,
+                raw_json=json.dumps({"state": record, "card": card}, ensure_ascii=False),
+            )
+        except Exception as exc:
+            log.warning(f"[jobs.ch] parse error: {exc}")
+            return None
 
     def _json_ld_postings(self, soup: BeautifulSoup) -> Optional[list[dict]]:
         """Return the JobPosting nodes of the page's ItemList, or None if absent."""

@@ -30,6 +30,12 @@ RUN python -c "import tomllib; print('\n'.join(tomllib.load(open('pyproject.toml
         > /tmp/requirements.txt \
     && pip install -r /tmp/requirements.txt
 
+# Playwright's bundled Node needs libatomic before `--with-deps` can install the
+# rest; a fresh build (no cached layers) fails with exit code 127 without it.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends libatomic1 \
+    && rm -rf /var/lib/apt/lists/*
+
 # Chromium for the JavaScript-rendered boards (swissdevjobs.ch,
 # efinancialcareers.ch), matching the installed Playwright version, plus its
 # system libraries.

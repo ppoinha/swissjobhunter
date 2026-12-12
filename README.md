@@ -590,3 +590,5 @@ tests/            offline tests + live board checks (pytest -m live)
 ## License
 
 [AGPL-3.0](LICENSE). Scrapers and original concept by Leo Zhong ([Donvink/swiss-job-hunter](https://github.com/Donvink/swiss-job-hunter)).
+
+**Modification notice.** This is a modified version of the original project. Modified in 2026 by ppoinha: Dockerised MCP server, token-protected HTTP mode, CI and image publishing, and scraper fixes (including jobs.ch). See the git history for the individual changes.

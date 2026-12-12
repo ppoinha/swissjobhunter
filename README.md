@@ -25,7 +25,7 @@ it uses the same job boards and scrapers.
 
 - [Quick start](#quick-start)
 - [Connecting Claude](#connecting-claude)
-- [Running it on another PC](#running-it-on-another-pc-eg-tvdesktop)
+- [Running it on another PC](#running-it-on-another-pc)
 - [How to use it](#how-to-use-it)
 - [Tools and prompts](#tools-and-prompts)
 - [Job boards](#job-boards)
@@ -177,19 +177,19 @@ yourself, set `SJH_IMAGE=swissjobhunter-mcp` in `.env`.
 
 ---
 
-## Running it on another PC (e.g. `tvdesktop`)
+## Running it on another PC
 
 You can run the server on another machine on your network, such as an always-on PC
-reachable as `\\tvdesktop`, and use it from Claude on your own PC. What changes:
+reachable by its network name (for example `\\my-server`), and use it from Claude on your own PC. What changes:
 
 - The server runs in **HTTP mode** on that PC (via docker compose), not per-session
   via `docker run -i`. Your jobs and CVs live in *that* PC's Docker volume.
 - Your own PC needs **no Docker**. Claude connects over the network to
-  `http://tvdesktop:8000/mcp`.
+  `http://my-server:8000/mcp`.
 - The port must be **reachable on the network**, and it must be **protected with a
   token**, because anyone on the network could otherwise read your saved CV.
 
-### 1. On `tvdesktop` (the server)
+### 1. On the server PC
 
 1. Install Docker Desktop and enable *Settings → General → Start Docker Desktop when
    you sign in*, so the server comes back after a reboot (compose restarts the
@@ -230,14 +230,14 @@ reachable as `\\tvdesktop`, and use it from Claude on your own PC. What changes:
 
 ### 2. On your PC (the client)
 
-Check that the name resolves: `ping tvdesktop`. If it doesn't, use the server's IP
-address (`ipconfig` on tvdesktop) instead of `tvdesktop` below. It is worth giving
+Check that the name resolves: `ping my-server`. If it doesn't, use the server's IP
+address (`ipconfig` on the server PC) instead of `my-server` below. It is worth giving
 that PC a fixed address (a DHCP reservation in your router).
 
 **Claude Code** connects to HTTP servers directly:
 
 ```bash
-claude mcp add --transport http swiss-job-hunter http://tvdesktop:8000/mcp \
+claude mcp add --transport http swiss-job-hunter http://my-server:8000/mcp \
   --header "Authorization: Bearer <your token>"
 ```
 
@@ -253,7 +253,7 @@ in `claude_desktop_config.json` with:
     "swiss-job-hunter": {
       "command": "npx",
       "args": [
-        "-y", "mcp-remote", "http://tvdesktop:8000/mcp",
+        "-y", "mcp-remote", "http://my-server:8000/mcp",
         "--allow-http",
         "--header", "Authorization:${AUTH_HEADER}"
       ],
@@ -274,11 +274,11 @@ Claude Desktop's *Settings → Connectors → Add custom connector* screen is me
 servers reachable from the internet over HTTPS, so use the bridge for a LAN-only
 server like this.
 
-**Checking the connection.** `curl.exe http://tvdesktop:8000/mcp` from your PC should
+**Checking the connection.** `curl.exe http://my-server:8000/mcp` from your PC should
 answer `401 unauthorized`. That means the server is reachable and the token check
 is working. A timeout means the firewall or the name is the problem.
 
-**Updating the server.** On `tvdesktop`, in the folder with `docker-compose.yml`, run
+**Updating the server.** On the server PC, in the folder with `docker-compose.yml`, run
 `docker compose pull` and then `docker compose up -d`. Clients reconnect on their own,
 or reconnect them by hand (in Claude Code: `/mcp`).
 
@@ -292,7 +292,7 @@ reconnect.
 
 **Not on the network?** This setup only works at home. To reach it from outside,
 put both machines on a private network such as [Tailscale](https://tailscale.com)
-and use the tailnet name instead of `tvdesktop`. Don't forward the port on your
+and use the tailnet name instead of `my-server`. Don't forward the port on your
 router.
 
 ---

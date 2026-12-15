@@ -12,7 +12,7 @@ from datetime import datetime
 import pytest
 from mcp import Client
 
-from swissjobhunter import pipeline
+from swissjobhunter import pipeline, users
 from swissjobhunter.scrapers.base import BaseScraper, ScrapedJob, ScraperError
 from swissjobhunter.server import mcp
 
@@ -124,7 +124,7 @@ async def test_search_rejects_unknown_sources():
 
 
 async def test_time_budget_keeps_partial_results():
-    outcome = await pipeline.search(["analyst"], "Zürich", ["züri.jobs", "jobs.ch"], 1,
+    outcome = await pipeline.search(users.get_or_create_user("default").id, ["analyst"], "Zürich", ["züri.jobs", "jobs.ch"], 1,
                                     time_budget=0.5)
     statuses = {r.source: r.status for r in outcome.reports}
     assert statuses == {"züri.jobs": "timed_out", "jobs.ch": "ok"}

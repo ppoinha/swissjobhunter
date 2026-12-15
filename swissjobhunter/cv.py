@@ -1,9 +1,11 @@
 """
-CV storage — named CV profiles kept as files under DATA_DIR/cvs.
+CV storage — named CV profiles kept as files under DATA_DIR/users/<user id>/cvs.
 
-A profile is `<name>.txt`, `<name>.md` or `<name>.pdf`. Claude saves one with the
-save_cv tool (from a CV attached to the conversation), or you can drop files into
-the mounted data volume yourself. Several profiles let you search in more than
+Each user has their own folder; every function takes the user id and never
+looks outside that folder (profile names are slugs, so they cannot contain a
+path). A profile is `<name>.txt`, `<name>.md` or `<name>.pdf`. Claude saves one
+with the save_cv tool (from a CV attached to the conversation), or you can drop
+files into the user's folder in the data volume yourself. Several profiles let you search in more than
 one direction, e.g. `backend` and `data-engineering`, each matched against its
 own CV.
 """
@@ -43,9 +45,9 @@ def normalize_name(name: Optional[str]) -> str:
     return slug
 
 
-def _path_for(name: str) -> Optional[Path]:
+def _path_for(user_id: int, name: str) -> Optional[Path]:
     for suffix in _SUFFIXES:
-        path = settings.cv_dir / f"{name}{suffix}"
+        path = settings.cv_dir(user_id) / f"{name}{suffix}"
         if path.is_file():
             return path
     return None
@@ -67,26 +69,27 @@ def _read(path: Path) -> str:
     return text
 
 
-def save_cv(text: str, name: Optional[str] = None) -> CVInfo:
+def save_cv(user_id: int, text: str, name: Optional[str] = None) -> CVInfo:
     """Store CV text as `<name>.txt`, replacing any existing profile of that name."""
     name = normalize_name(name)
     text = (text or "").strip()
     if len(text) < 50:
         raise CVError("CV text is too short — pass the full CV as plain text.")
-    settings.cv_dir.mkdir(parents=True, exist_ok=True)
+    cv_dir = settings.cv_dir(user_id)
+    cv_dir.mkdir(parents=True, exist_ok=True)
     for suffix in _SUFFIXES:  # one file per profile name
-        (settings.cv_dir / f"{name}{suffix}").unlink(missing_ok=True)
-    path = settings.cv_dir / f"{name}.txt"
+        (cv_dir / f"{name}{suffix}").unlink(missing_ok=True)
+    path = cv_dir / f"{name}.txt"
     path.write_text(text, encoding="utf-8")
     return _info(name, path, text)
 
 
-def load_cv(name: Optional[str] = None) -> tuple[str, str]:
-    """Return (name, text) of a saved CV profile."""
+def load_cv(user_id: int, name: Optional[str] = None) -> tuple[str, str]:
+    """Return (name, text) of one of the user's saved CV profiles."""
     name = normalize_name(name)
-    path = _path_for(name)
+    path = _path_for(user_id, name)
     if path is None:
-        available = ", ".join(i.name for i in list_cvs()) or "none"
+        available = ", ".join(i.name for i in list_cvs(user_id)) or "none"
         raise CVError(
             f"No saved CV named {name!r} (available: {available}). "
             "Save one with save_cv, or pass cv_text directly."
@@ -94,11 +97,12 @@ def load_cv(name: Optional[str] = None) -> tuple[str, str]:
     return name, _read(path)
 
 
-def list_cvs() -> list[CVInfo]:
-    if not settings.cv_dir.is_dir():
+def list_cvs(user_id: int) -> list[CVInfo]:
+    cv_dir = settings.cv_dir(user_id)
+    if not cv_dir.is_dir():
         return []
     infos = []
-    for path in sorted(settings.cv_dir.iterdir()):
+    for path in sorted(cv_dir.iterdir()):
         if path.suffix not in _SUFFIXES or not _NAME_RE.match(path.stem):
             continue
         try:
@@ -109,7 +113,7 @@ def list_cvs() -> list[CVInfo]:
     return infos
 
 
-def resolve_cv(cv_text: Optional[str], cv_name: Optional[str]) -> tuple[Optional[str], str]:
+def resolve_cv(user_id: int, cv_text: Optional[str], cv_name: Optional[str]) -> tuple[Optional[str], str]:
     """
     Pick the CV a tool call refers to.
 
@@ -120,7 +124,7 @@ def resolve_cv(cv_text: Optional[str], cv_name: Optional[str]) -> tuple[Optional
         if len(cv_text.strip()) < 50:
             raise CVError("cv_text is too short — pass the full CV as plain text.")
         return None, cv_text.strip()
-    return load_cv(cv_name)
+    return load_cv(user_id, cv_name)
 
 
 def _info(name: str, path: Path, text: str) -> CVInfo:

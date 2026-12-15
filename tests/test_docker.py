@@ -67,16 +67,24 @@ def test_compose_publishes_on_localhost_unless_told_otherwise():
     assert '"${MCP_BIND:-127.0.0.1}:${MCP_PUBLISHED_PORT:-8000}:8000"' in _read("docker-compose.yml")
 
 
-def test_publish_workflow_builds_amd64_and_arm64_on_main():
+def test_publish_workflow_builds_amd64_and_arm64_natively():
     import yaml
 
     workflow = yaml.safe_load(_read(".github/workflows/docker-publish.yml"))
     on = workflow[True]  # YAML 1.1 reads the `on:` key as True
-    assert on["push"]["branches"] == ["main"] and "v*" in on["push"]["tags"]
-    job = workflow["jobs"]["publish"]
-    assert job["runs-on"] == "ubuntu-latest"
-    build = next(s["run"] for s in job["steps"] if s.get("name", "").startswith("Build and push"))
-    assert "--platform linux/amd64,linux/arm64" in build and "--push" in build
+    # main → :latest; the multi-user branch → :multiuser (deploy/vps).
+    assert on["push"]["branches"] == ["main", "claude/project-thread-neuc4u"]
+    assert "v*" in on["push"]["tags"]
+    build = workflow["jobs"]["build"]
+    assert {(m["arch"], m["runner"]) for m in build["strategy"]["matrix"]["include"]} == {
+        ("amd64", "ubuntu-latest"), ("arm64", "ubuntu-24.04-arm")}
+    assert "'latest'" in build["env"]["TAG"] and "'multiuser'" in build["env"]["TAG"]
+    step = next(s["run"] for s in build["steps"] if s.get("name", "").startswith("Build and push"))
+    assert "--platform linux/${{ matrix.arch }}" in step and "--push" in step
+    publish = workflow["jobs"]["publish"]
+    assert publish["needs"] == "build"
+    join = next(s["run"] for s in publish["steps"] if "imagetools create" in s.get("run", ""))
+    assert "-amd64" in join and "-arm64" in join
 
 
 def _ci_run_commands() -> list[str]:
@@ -105,3 +113,21 @@ def test_ci_steps_run_under_powershell_and_bash(bash_only):
 def test_ci_scripts_keep_lf_line_endings():
     assert "eol=lf" in _read(".gitattributes")
     assert b"\r\n" not in (ROOT / "ci" / "test.sh").read_bytes()
+
+
+def test_vps_compose_publishes_no_port_and_matches_the_caddy_upstream():
+    override = _read("deploy/vps/docker-compose.yml")
+    caddy = _read("deploy/vps/Caddyfile.example")
+    assert "ports:" not in override
+    assert "ghcr.io/ppoinha/swissjobhunter-mcp:multiuser" in override
+    assert "container_name: swissjobhunter-mcp" in override
+    assert "reverse_proxy swissjobhunter-mcp:8000" in caddy
+    assert "external: true" in override
+    # SSE replies must not be buffered by compression.
+    assert "flush_interval -1" in caddy
+    assert not any(ln.strip().startswith("encode") for ln in caddy.splitlines())
+
+
+def test_admin_cli_is_installed_in_the_image():
+    scripts = tomllib.loads(_read("pyproject.toml"))["project"]["scripts"]
+    assert scripts["swissjobhunter-admin"] == "swissjobhunter.admin:main"

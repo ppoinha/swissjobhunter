@@ -1,0 +1,56 @@
+# Swiss Job Hunter MCP server on a VPS, behind an existing Caddy.
+#
+# Self-contained: copy this file and a .env next to it into a folder on the
+# VPS (no checkout needed), then:
+#
+#   docker login ghcr.io -u <github-user>     # only if the image is private: token with read:packages
+#   docker compose pull
+#   docker compose up -d
+#
+# The image is the multi-user build that GitHub Actions publishes from this
+# branch (tag :multiuser; :latest is still main's single-user server).
+#
+# No port is published on the host. The container joins the Docker network of
+# the VPS's standalone Caddy, which proxies jobs.example.com to
+# swissjobhunter-mcp:8000 (see Caddyfile.example and README.md in this folder).
+
+services:
+  swissjobhunter:
+    image: ${SJH_IMAGE:-ghcr.io/ppoinha/swissjobhunter-mcp:multiuser}
+    # Caddy's upstream: `reverse_proxy swissjobhunter-mcp:8000`.
+    container_name: swissjobhunter-mcp
+    environment:
+      MCP_TRANSPORT: streamable-http
+    env_file:
+      - path: .env
+        required: false
+    volumes:
+      - swissjobhunter-data:/data
+    networks:
+      - caddy
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c",
+             "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    # Headless Chromium for two boards; keep the VPS responsive if it misbehaves.
+    mem_limit: ${SJH_MEM_LIMIT:-1500m}
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  swissjobhunter-data:
+    name: swissjobhunter-data
+
+networks:
+  caddy:
+    external: true
+    # The network your Caddy container is attached to: `docker network ls`, or
+    # `docker inspect <caddy container> -f '{{json .NetworkSettings.Networks}}'`.
+    name: ${CADDY_NETWORK:-caddy}

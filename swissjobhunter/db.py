@@ -1,5 +1,10 @@
 """
-Job storage — SQLAlchemy 2.x models, session handling and exact deduplication.
+Storage — SQLAlchemy 2.x models, session handling and exact deduplication.
+
+Every job row belongs to one user (`jobs.user_id`): statuses, scores, notes and
+the search that surfaced a job are personal, so two users who find the same
+vacancy each get their own row. Users authenticate with API tokens, stored
+only as SHA-256 hashes (see users.py).
 
 The same vacancy is routinely posted on several boards (jobs.ch, JobScout24,
 LinkedIn, …). Jobs are deduplicated on a hash of normalised title + company +
@@ -9,6 +14,7 @@ of creating a new one.
 from __future__ import annotations
 
 import hashlib
+import logging
 import re
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -19,18 +25,24 @@ from typing import Iterator, Optional
 from sqlalchemy import (
     DateTime,
     Float,
+    ForeignKey,
     Index,
     Integer,
     String,
     Text,
+    UniqueConstraint,
     create_engine,
     event,
+    inspect,
+    text,
 )
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 
 from .config import settings
 from .scrapers.base import ScrapedJob
+
+log = logging.getLogger(__name__)
 
 
 def utcnow() -> datetime:
@@ -52,12 +64,40 @@ class JobStatus(str, Enum):
     EXPIRED      = "expired"    # set automatically: the board says the vacancy is gone
 
 
+class User(Base):
+    """Someone using the server. All their jobs and CVs are keyed by `id`."""
+    __tablename__ = "users"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    name: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    # Set → every token of this user is refused, data is kept.
+    disabled_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+
+
+class ApiToken(Base):
+    """A bearer token. Only its SHA-256 hash is stored; the token is shown once."""
+    __tablename__ = "api_tokens"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    # The first characters of the token, to tell tokens apart in listings.
+    prefix: Mapped[str] = mapped_column(String(16))
+    label: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    last_used_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    revoked_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+
+
 class Job(Base):
-    """Deduplicated, canonical job record."""
+    """A user's deduplicated job record."""
     __tablename__ = "jobs"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    dedup_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    # Unique per user, not globally: see the table args.
+    dedup_hash: Mapped[str] = mapped_column(String(64), index=True)
 
     title: Mapped[str] = mapped_column(String(300))
     company: Mapped[str] = mapped_column(String(300))
@@ -91,7 +131,10 @@ class Job(Base):
     last_seen_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
 
-    __table_args__ = (Index("ix_jobs_status_posted", "status", "posted_at"),)
+    __table_args__ = (
+        Index("ix_jobs_status_posted", "status", "posted_at"),
+        UniqueConstraint("user_id", "dedup_hash", name="uq_jobs_user_dedup"),
+    )
 
     def __repr__(self) -> str:
         return f"<Job id={self.id} '{self.title}' @ {self.company}>"
@@ -121,11 +164,44 @@ def init_db(database_url: Optional[str] = None) -> None:
             cursor.execute("PRAGMA journal_mode=WAL")
             cursor.close()
 
+    _migrate_single_user_jobs(engine)
     Base.metadata.create_all(bind=engine)
     if _engine is not None:
         _engine.dispose()
     _engine = engine
     _SessionLocal = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+
+    from .users import migrate_legacy_cvs  # users imports this module
+    migrate_legacy_cvs()
+
+
+def _migrate_single_user_jobs(engine: Engine) -> None:
+    """
+    Upgrade a database from the single-user server (no `jobs.user_id`).
+
+    Every existing job is given to the user named LEGACY_OWNER (created if
+    needed, "default" unless set), and the global unique index on dedup_hash
+    becomes unique per user. Runs once; a no-op on new or migrated databases.
+    """
+    insp = inspect(engine)
+    if "jobs" not in insp.get_table_names():
+        return
+    if "user_id" in {c["name"] for c in insp.get_columns("jobs")}:
+        return
+    Base.metadata.tables["users"].create(bind=engine, checkfirst=True)
+    owner = settings.legacy_owner
+    with engine.begin() as conn:
+        conn.execute(text("INSERT INTO users (name, created_at) SELECT :n, :t "
+                          "WHERE NOT EXISTS (SELECT 1 FROM users WHERE name = :n)"),
+                     {"n": owner, "t": utcnow().isoformat(" ")})
+        owner_id = conn.execute(text("SELECT id FROM users WHERE name = :n"), {"n": owner}).scalar_one()
+        conn.execute(text("ALTER TABLE jobs ADD COLUMN user_id INTEGER REFERENCES users(id)"))
+        conn.execute(text("UPDATE jobs SET user_id = :u"), {"u": owner_id})
+        conn.execute(text("DROP INDEX IF EXISTS ix_jobs_dedup_hash"))
+        conn.execute(text("CREATE INDEX ix_jobs_dedup_hash ON jobs (dedup_hash)"))
+        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_jobs_user_id ON jobs (user_id)"))
+        conn.execute(text("CREATE UNIQUE INDEX uq_jobs_user_dedup ON jobs (user_id, dedup_hash)"))
+    log.warning("Migrated the single-user database: all existing jobs now belong to user %r.", owner)
 
 
 @contextmanager
@@ -160,9 +236,11 @@ def make_dedup_hash(title: str, company: str, location: str) -> str:
     return hashlib.sha256(key.encode()).hexdigest()
 
 
-def upsert_scraped_job(scraped: ScrapedJob, keyword: Optional[str] = None) -> tuple[Job, bool]:
+def upsert_scraped_job(
+    scraped: ScrapedJob, user_id: int, keyword: Optional[str] = None
+) -> tuple[Job, bool]:
     """
-    Store a scraped job, or refresh the record it duplicates.
+    Store a scraped job for `user_id`, or refresh that user's record it duplicates.
 
     Returns (job, created). For an existing record, fields the new scrape knows
     and the stored one does not (a description, a posting date, a salary) are
@@ -170,7 +248,8 @@ def upsert_scraped_job(scraped: ScrapedJob, keyword: Optional[str] = None) -> tu
     """
     h = make_dedup_hash(scraped.title, scraped.company, scraped.location)
     with get_session() as session:
-        existing = session.query(Job).filter(Job.dedup_hash == h).first()
+        existing = (session.query(Job)
+                    .filter(Job.user_id == user_id, Job.dedup_hash == h).first())
         if existing:
             if scraped.description and len(scraped.description) > len(existing.description or ""):
                 existing.description = scraped.description
@@ -182,6 +261,7 @@ def upsert_scraped_job(scraped: ScrapedJob, keyword: Optional[str] = None) -> tu
             return existing, False
 
         job = Job(
+            user_id=user_id,
             dedup_hash=h,
             title=scraped.title,
             company=scraped.company,

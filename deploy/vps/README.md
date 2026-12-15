@@ -1,0 +1,208 @@
+# Deploying on a VPS behind an existing Caddy (multi-user)
+
+Replace `jobs.example.com` with your own domain throughout.
+
+This branch runs the MCP server at **https://jobs.example.com/mcp**, behind the
+VPS's existing Caddy, for several people at once. Each person has their own
+token, and their CVs, jobs, scores, notes and application statuses are stored
+under their own user id on the server.
+
+```
+Claude (Alice) ──HTTPS + Bearer sjh_…A──┐
+                                        ├─► Caddy (jobs.example.com) ─► swissjobhunter-mcp:8000 ─► job boards
+Claude (Bob)   ──HTTPS + Bearer sjh_…B──┘        shared Docker network        /data: SQLite + users/<id>/cvs
+```
+
+## 1. DNS
+
+Add an **A record** `jobs` → the VPS's IPv4 address in your domain's DNS zone
+(and an **AAAA record** → its IPv6 address if the other sites have one). Caddy
+gets the TLS certificate on its own once the name resolves to the VPS.
+
+## 2. Copy two files to the VPS
+
+No checkout is needed. GitHub Actions builds this branch's image on its own
+runners and publishes it as `ghcr.io/ppoinha/swissjobhunter-mcp:multiuser`
+(amd64 and arm64, each built natively, so it runs on x86 and ARM servers). `:latest` stays `main`'s
+single-user build.
+
+```bash
+mkdir -p ~/swissjobhunter && cd ~/swissjobhunter
+# from this folder of the repository:
+#   docker-compose.yml  → docker-compose.yml
+#   env.example         → .env   (then edit it)
+```
+
+In `.env`, set `CADDY_NETWORK` to the Docker network your Caddy container is
+on. Find it with:
+
+```bash
+docker inspect <caddy container> -f '{{json .NetworkSettings.Networks}}'
+```
+
+It is the network that Caddy shares with the other containers it proxies to. Leave `MCP_AUTH_TOKEN` empty: every user gets their own token.
+
+## 3. Pull and start
+
+If the GHCR package is private, log in to GHCR once with a personal access
+token (classic) that has only `read:packages`; for a public package skip
+`docker login`:
+
+```bash
+docker login ghcr.io -u <github-user>
+docker compose pull
+docker compose up -d
+docker compose ps                   # health: healthy after ~20 s
+docker compose logs --tail 20
+```
+
+No port is published on the host: `docker compose ps` shows none, and the
+server is only reachable through Caddy.
+
+## 4. Add the site to Caddy
+
+Append [`Caddyfile.example`](Caddyfile.example) to the VPS's Caddyfile and reload
+Caddy:
+
+```bash
+docker exec <caddy container> caddy reload --config /etc/caddy/Caddyfile
+```
+
+It differs from the other sites in two ways: no `encode gzip zstd`, and
+`flush_interval -1`, because MCP streams replies as server-sent events. It
+only lets `/mcp` and `/healthz` through.
+
+Check from anywhere:
+
+```bash
+curl https://jobs.example.com/healthz                 # ok
+curl -i -X POST https://jobs.example.com/mcp          # 401 unauthorized: the token check works
+```
+
+## 5. Create users and tokens
+
+```bash
+docker exec swissjobhunter-mcp swissjobhunter-admin user add alice
+```
+
+prints Alice's token (`sjh_…`) **once**. Send it to her privately. Other
+commands:
+
+```bash
+docker exec swissjobhunter-mcp swissjobhunter-admin user list
+docker exec swissjobhunter-mcp swissjobhunter-admin token create alice --label phone
+docker exec swissjobhunter-mcp swissjobhunter-admin token list
+docker exec swissjobhunter-mcp swissjobhunter-admin token revoke 3
+docker exec swissjobhunter-mcp swissjobhunter-admin user disable alice   # blocks all her tokens, keeps data
+docker exec swissjobhunter-mcp swissjobhunter-admin user delete alice --yes  # removes her jobs, tokens and CVs
+```
+
+## 6. Bring over your existing data (optional)
+
+On the machine that runs the single-user server now:
+
+```bash
+docker run --rm -v swissjobhunter-data:/data -v "$PWD":/backup alpine \
+  tar czf /backup/sjh-data.tgz -C /data .
+scp sjh-data.tgz <user>@<your-server>:~/
+```
+
+On the VPS, **before** the first `up` (or after `docker compose down`):
+
+```bash
+docker volume create swissjobhunter-data
+docker run --rm -v swissjobhunter-data:/data -v ~/:/backup alpine \
+  sh -c 'tar xzf /backup/sjh-data.tgz -C /data && chown -R 1000:1000 /data'
+docker compose up -d
+```
+
+On its first start the server upgrades the database: every existing job and
+CV is given to the user `LEGACY_OWNER`. Then create your token with
+`swissjobhunter-admin token create alice`. (If you skipped `LEGACY_OWNER`, the
+owner is called `default`: `swissjobhunter-admin user rename default alice`.)
+
+## 7. Connect Claude
+
+Each person uses their own token.
+
+**Claude Code:**
+
+```bash
+claude mcp add --transport http swiss-job-hunter https://jobs.example.com/mcp \
+  --header "Authorization: Bearer sjh_…"
+```
+
+**Claude Desktop** (needs Node.js), in `claude_desktop_config.json`:
+
+```json
+{
+  "mcpServers": {
+    "swiss-job-hunter": {
+      "command": "npx",
+      "args": ["-y", "mcp-remote", "https://jobs.example.com/mcp",
+               "--header", "Authorization:${AUTH_HEADER}"],
+      "env": { "AUTH_HEADER": "Bearer sjh_…" }
+    }
+  }
+}
+```
+
+**claude.ai (web and mobile) custom connectors** can't send a fixed
+`Authorization` header: they sign in with OAuth or connect without
+authentication. Static per-user tokens therefore work with Claude Code and
+Claude Desktop only. Supporting claude.ai would mean adding an OAuth
+sign-in to the server (a follow-up, not in this branch).
+
+## 8. Find out which job boards block the VPS
+
+Job boards often treat data-centre addresses differently from home
+connections. Probe every board once from the server itself:
+
+```bash
+docker exec swissjobhunter-mcp swissjobhunter-admin probe-sources
+docker exec swissjobhunter-mcp swissjobhunter-admin probe-sources --keyword "data engineer" --location Basel
+```
+
+Each line says `ok`, `empty`, `timed_out` or `failed` with the reason (e.g.
+`HTTP 403`). Our guesses, to check against the real result:
+
+| Board | Expectation from a data-centre IP |
+|---|---|
+| swissdevjobs.ch | Likely blocked: behind Cloudflare bot protection |
+| linkedin.com | Likely throttled (HTTP 429) or redirected to sign-in; it is strict with data-centre IPs |
+| indeed.ch | Fails anyway: the RSS feed is gone (404) and the site is behind Cloudflare |
+| efinancialcareers.ch | Uncertain: uses a headless browser, which bot protection may spot |
+| jobs.ch, jobscout24.ch, jobup.ch, züri.jobs, michael-page.ch | Probably fine, but unverified |
+
+Run it a few times over a day or two: blocks are sometimes rate-based and
+only show up under use. If a board important to you stays blocked, the plan
+B is a small "home fetcher" that scrapes those boards from a home internet
+connection and hands the results to this server. The scrapers already sit
+behind one registry (`SCRAPER_REGISTRY`), so a remote stand-in for a board
+can be added there later without touching the tools or the per-user storage.
+
+## Updating
+
+Every push to this branch publishes a new `:multiuser` image (about 10
+minutes; see the repository's *Actions* tab). Then, on the VPS:
+
+```bash
+cd ~/swissjobhunter
+docker compose pull
+docker compose up -d
+```
+
+Each build is also tagged `:multiuser-<run number>`; set
+`SJH_IMAGE=ghcr.io/ppoinha/swissjobhunter-mcp:multiuser-<n>` in `.env` to pin
+or roll back to one.
+
+## Privacy notes
+
+- CVs, notes and statuses of every user are stored **unencrypted** on the VPS
+  (`/data` volume). Anyone with root on the VPS, or with access to its
+  backups, can read them. Tell your users so.
+- Tokens are stored only as SHA-256 hashes; a database leak does not reveal
+  them. A lost token is revoked and replaced, never recovered.
+- Caddy does not log `Authorization` headers by default; keep it that way.
+- `user delete … --yes` removes a person's data entirely (jobs, tokens, CV
+  files). Backups you make of the volume still hold it until they expire.

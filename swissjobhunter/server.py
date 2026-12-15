@@ -13,6 +13,12 @@ Tools (what Claude can call):
 
 Prompts (user-selectable templates in the client):
     find_jobs_for_my_cv, evaluate_fit, tailor_cv, cover_letter
+
+Every tool and prompt acts for one user: the one whose bearer token
+authenticated the request (HTTP), or MCP_USER (stdio). All job queries are
+filtered by that user's id and all CV access goes through their own folder, so
+one user can never see, change or match against another user's data. A job id
+belonging to someone else behaves exactly like an id that does not exist.
 """
 from __future__ import annotations
 
@@ -28,7 +34,7 @@ from mcp.types import ToolAnnotations
 from pydantic import Field
 from sqlalchemy import func, or_
 
-from . import __version__, pipeline
+from . import __version__, pipeline, users
 from . import cv as cvstore
 from .config import settings
 from .db import Job, JobStatus, get_session, utcnow
@@ -107,6 +113,22 @@ def _anticipated(fn: _F) -> _F:
     return wrapper  # type: ignore[return-value]
 
 
+def _uid(ctx: Context) -> int:
+    try:
+        return users.current_user_id(ctx)
+    except PermissionError as exc:
+        raise ToolError(str(exc)) from exc
+
+
+def _user_jobs(session: Any, user_id: int) -> Any:
+    """The only way this module queries jobs: always scoped to one user."""
+    return session.query(Job).filter(Job.user_id == user_id)
+
+
+def _get_job(session: Any, user_id: int, job_id: int) -> Optional[Job]:
+    return _user_jobs(session, user_id).filter(Job.id == job_id).first()
+
+
 def _job_summary(job: Job) -> dict[str, Any]:
     return {
         "id": job.id,
@@ -127,6 +149,7 @@ def _job_summary(job: Job) -> dict[str, Any]:
 
 def _filtered_query(
     session: Any,
+    user_id: int,
     text: Optional[str] = None,
     sources: Optional[list[str]] = None,
     location: Optional[str] = None,
@@ -134,7 +157,7 @@ def _filtered_query(
     posted_within_days: Optional[int] = None,
     include_closed: bool = False,
 ) -> Any:
-    q = session.query(Job)
+    q = _user_jobs(session, user_id)
     if text:
         for word in text.split():
             like = f"%{word}%"
@@ -178,7 +201,7 @@ def _budget(requested: Optional[int]) -> int:
 
 @mcp.tool(annotations=_READ_ONLY)
 @_anticipated
-def list_sources() -> dict[str, Any]:
+def list_sources() -> dict[str, Any]:  # not personal: needs no user
     """List the supported job boards with a short note on each (coverage, speed, quirks)."""
     return {"sources": [{"name": s, "about": pipeline.SOURCE_INFO[s]} for s in ALL_SOURCES]}
 
@@ -228,8 +251,10 @@ async def search_jobs(
     levels = ",".join(pipeline.LINKEDIN_EXPERIENCE_LEVELS[lvl]
                       for lvl in linkedin_experience_levels or ["associate", "mid_senior"])
 
+    user_id = _uid(ctx)
     progress = _progress(ctx, len(keywords) * len(source_list))
     outcome = await pipeline.search(
+        user_id=user_id,
         keywords=keywords,
         location=location,
         sources=source_list,
@@ -241,7 +266,7 @@ async def search_jobs(
     )
 
     with get_session() as session:
-        jobs = {j.id: j for j in session.query(Job).filter(Job.id.in_(outcome.job_ids)).all()}
+        jobs = {j.id: j for j in _user_jobs(session, user_id).filter(Job.id.in_(outcome.job_ids)).all()}
     listed = [jobs[i] for i in outcome.job_ids if i in jobs][:result_limit]
 
     failed = [r for r in outcome.reports if r.status == "failed"]
@@ -270,6 +295,7 @@ async def search_jobs(
 @mcp.tool(annotations=_READ_ONLY)
 @_anticipated
 def query_jobs(
+    ctx: Context,
     text: Annotated[Optional[str], Field(
         description="Words that must all appear in the title, company or description.")] = None,
     sources: Annotated[Optional[list[str]], Field(description="Only these job boards.")] = None,
@@ -287,7 +313,7 @@ def query_jobs(
 ) -> dict[str, Any]:
     """Filter and sort the jobs stored by earlier searches (no scraping)."""
     with get_session() as session:
-        q = _filtered_query(session, text, sources, location, statuses, posted_within_days)
+        q = _filtered_query(session, _uid(ctx), text, sources, location, statuses, posted_within_days)
         if min_keyword_score is not None:
             q = q.filter(Job.keyword_score >= min_keyword_score)
         if min_fit_score is not None:
@@ -321,15 +347,16 @@ async def get_job_details(
     Descriptions missing from the search results are fetched from the board's
     detail page. A vacancy the board reports as gone is marked 'expired'.
     """
+    user_id = _uid(ctx)
     fetch_results: dict[int, str] = {}
     if fetch_missing:
         progress = _progress(ctx, len(job_ids))
         fetch_results = await pipeline.fetch_details(
-            job_ids, time_budget=_budget(None), progress=progress
+            user_id, job_ids, time_budget=_budget(None), progress=progress
         )
 
     with get_session() as session:
-        found = {j.id: j for j in session.query(Job).filter(Job.id.in_(job_ids)).all()}
+        found = {j.id: j for j in _user_jobs(session, user_id).filter(Job.id.in_(job_ids)).all()}
     jobs = []
     for job_id in job_ids:
         job = found.get(job_id)
@@ -356,28 +383,29 @@ async def get_job_details(
 @mcp.tool(annotations=_WRITES_LOCAL)
 @_anticipated
 def save_cv(
+    ctx: Context,
     text: Annotated[str, Field(description="The full CV as plain text (extract it from an attached file).")],
     name: Annotated[str, Field(
         description="Profile name, e.g. 'default', 'backend', 'data'. Use separate profiles when the "
                     "user targets different directions with different CVs.")] = cvstore.DEFAULT_CV_NAME,
 ) -> dict[str, Any]:
     """Save (or replace) a CV profile so other tools can refer to it by name."""
-    info = cvstore.save_cv(text, name)
+    info = cvstore.save_cv(_uid(ctx), text, name)
     return {"saved": vars(info)}
 
 
 @mcp.tool(annotations=_READ_ONLY)
 @_anticipated
-def list_cvs() -> dict[str, Any]:
+def list_cvs(ctx: Context) -> dict[str, Any]:
     """List saved CV profiles."""
-    return {"cvs": [vars(i) for i in cvstore.list_cvs()]}
+    return {"cvs": [vars(i) for i in cvstore.list_cvs(_uid(ctx))]}
 
 
 @mcp.tool(annotations=_READ_ONLY)
 @_anticipated
-def get_cv(name: str = cvstore.DEFAULT_CV_NAME) -> dict[str, Any]:
+def get_cv(ctx: Context, name: str = cvstore.DEFAULT_CV_NAME) -> dict[str, Any]:
     """Return the text of a saved CV profile."""
-    name, text = cvstore.load_cv(name)
+    name, text = cvstore.load_cv(_uid(ctx), name)
     return {"name": name, "text": text}
 
 
@@ -418,7 +446,8 @@ async def match_jobs_to_cv(
     requirements excerpt. This is a fast pre-filter: read the top jobs with
     get_job_details and judge the real fit yourself before recommending them.
     """
-    name, text_of_cv = cvstore.resolve_cv(cv_text, cv_name)
+    user_id = _uid(ctx)
+    name, text_of_cv = cvstore.resolve_cv(user_id, cv_text, cv_name)
     skill_set = build_skills(skills)
     cv_skills = find_skills(text_of_cv, skill_set)
     if skills:  # the caller extracted these from the CV, so the CV has them
@@ -427,9 +456,9 @@ async def match_jobs_to_cv(
 
     with get_session() as session:
         if job_ids:
-            jobs = session.query(Job).filter(Job.id.in_(job_ids)).all()
+            jobs = _user_jobs(session, user_id).filter(Job.id.in_(job_ids)).all()
         else:
-            q = _filtered_query(session, text, sources, location, None, posted_within_days)
+            q = _filtered_query(session, user_id, text, sources, location, None, posted_within_days)
             jobs = (q.order_by(func.coalesce(Job.posted_at, Job.first_seen_at).desc())
                     .limit(candidates).all())
     if not jobs:
@@ -449,10 +478,10 @@ async def match_jobs_to_cv(
         if stubs:
             progress = _progress(ctx, len(stubs))
             results = await pipeline.fetch_details(
-                [j.id for j, _ in stubs], time_budget=_budget(None), progress=progress)
+                user_id, [j.id for j, _ in stubs], time_budget=_budget(None), progress=progress)
             fetched = sum(1 for r in results.values() if r == "fetched")
             with get_session() as session:
-                jobs = session.query(Job).filter(Job.id.in_([j.id for j in jobs])).all()
+                jobs = _user_jobs(session, user_id).filter(Job.id.in_([j.id for j in jobs])).all()
             jobs = [j for j in jobs if j.status != JobStatus.EXPIRED.value]
             ranked = rank()
 
@@ -461,7 +490,7 @@ async def match_jobs_to_cv(
             for job, result in ranked:
                 if result.basis != "description":
                     continue  # a title-only score is too rough to sort stored jobs by
-                row = session.get(Job, job.id)
+                row = _get_job(session, user_id, job.id)
                 if row is not None:
                     row.keyword_score = result.score
                     row.keyword_notes = result.explanation
@@ -500,6 +529,7 @@ async def match_jobs_to_cv(
 @_anticipated
 def update_job(
     job_id: int,
+    ctx: Context,
     status: Annotated[Optional[StatusName], Field(
         description="Pipeline status, e.g. 'shortlisted', 'applied', 'archived'.")] = None,
     fit_score: Annotated[Optional[float], Field(
@@ -511,7 +541,7 @@ def update_job(
 ) -> dict[str, Any]:
     """Record your fit assessment of a job and/or change its status."""
     with get_session() as session:
-        job = session.get(Job, job_id)
+        job = _get_job(session, _uid(ctx), job_id)
         if job is None:
             raise ValueError(f"No stored job with id {job_id}.")
         if status is not None:
@@ -530,12 +560,13 @@ def update_job(
 # The scoring, tailoring and cover-letter instructions of the original
 # LLM-driven pipeline, now carried out by Claude itself.
 
-def _job_and_cv(job_id: int, cv_name: Optional[str]) -> tuple[Job, str, str]:
+def _job_and_cv(ctx: Context, job_id: int, cv_name: Optional[str]) -> tuple[Job, str, str]:
+    user_id = _uid(ctx)
     with get_session() as session:
-        job = session.get(Job, job_id)
+        job = _get_job(session, user_id, job_id)
     if job is None:
         raise ValueError(f"No stored job with id {job_id}.")
-    name, text = cvstore.load_cv(cv_name)
+    name, text = cvstore.load_cv(user_id, cv_name)
     return job, name, text
 
 
@@ -572,9 +603,9 @@ Steps:
 
 @mcp.prompt(title="Evaluate fit")
 @_anticipated
-def evaluate_fit(job_id: int, cv_name: str = "default") -> str:
+def evaluate_fit(job_id: int, ctx: Context, cv_name: str = "default") -> str:
     """Assess how well the CV fits one stored job, like a technical recruiter."""
-    job, name, cv_text = _job_and_cv(job_id, cv_name)
+    job, name, cv_text = _job_and_cv(ctx, job_id, cv_name)
     return f"""Act as an expert recruiter evaluating a candidate for a job in Switzerland.
 
 ## Candidate CV ({name})
@@ -594,9 +625,9 @@ Then save it with update_job(job_id={job.id}, fit_score=…, fit_notes=…, cv_n
 
 @mcp.prompt(title="Tailor CV")
 @_anticipated
-def tailor_cv(job_id: int, cv_name: str = "default") -> str:
+def tailor_cv(job_id: int, ctx: Context, cv_name: str = "default") -> str:
     """Concrete CV rewrite suggestions (ATS-optimised) for one stored job."""
-    job, name, cv_text = _job_and_cv(job_id, cv_name)
+    job, name, cv_text = _job_and_cv(ctx, job_id, cv_name)
     return f"""Act as an expert resume coach specialising in ATS optimisation for Swiss jobs.
 Give concrete, actionable rewrites — not vague advice.
 
@@ -622,9 +653,9 @@ Rules: do NOT invent experience or skills the candidate doesn't have."""
 
 @mcp.prompt(title="Cover letter")
 @_anticipated
-def cover_letter(job_id: int, cv_name: str = "default", language: str = "en") -> str:
+def cover_letter(job_id: int, ctx: Context, cv_name: str = "default", language: str = "en") -> str:
     """Write a personalised cover letter for one stored job (language: en, de or fr)."""
-    job, name, cv_text = _job_and_cv(job_id, cv_name)
+    job, name, cv_text = _job_and_cv(ctx, job_id, cv_name)
     lang = {"de": "German", "fr": "French"}.get(language.lower(), "English")
     return f"""Act as an expert career coach writing a cover letter for a job application in Switzerland.
 

@@ -34,6 +34,7 @@ dev = [
 
 [project.scripts]
 swissjobhunter-mcp = "swissjobhunter.__main__:main"
+swissjobhunter-admin = "swissjobhunter.admin:main"
 
 [tool.setuptools.packages.find]
 include = ["swissjobhunter*"]

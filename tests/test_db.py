@@ -1,8 +1,19 @@
 """Tests for job storage and cross-board deduplication."""
 from datetime import datetime, timedelta, timezone
 
+import pytest
+
 from swissjobhunter.db import Job, _normalize, get_session, make_dedup_hash, upsert_scraped_job
 from swissjobhunter.scrapers.base import ScrapedJob
+from swissjobhunter.users import get_or_create_user
+
+U = 1
+
+
+@pytest.fixture(autouse=True)
+def alice(isolated_data):
+    global U
+    U = get_or_create_user("alice").id
 
 
 def _scraped(**overrides) -> ScrapedJob:
@@ -32,23 +43,30 @@ def test_dedup_hash_different_company():
 
 
 def test_upsert_creates_then_deduplicates_across_boards():
-    first, created = upsert_scraped_job(_scraped(), keyword="ml")
+    first, created = upsert_scraped_job(_scraped(), U, keyword="ml")
     assert created and first.id and first.search_keyword == "ml"
 
-    again, created = upsert_scraped_job(_scraped(source="linkedin.com", url="https://li/1"))
+    again, created = upsert_scraped_job(_scraped(source="linkedin.com", url="https://li/1"), U)
     assert not created
     assert again.id == first.id
     assert again.source == "jobs.ch"  # the first board to list it stays canonical
 
 
 def test_upsert_fills_in_what_the_stored_record_lacks():
-    upsert_scraped_job(_scraped())
+    upsert_scraped_job(_scraped(), U)
     posted = datetime(2026, 9, 1, 8, tzinfo=timezone(timedelta(hours=2)))
     job, _ = upsert_scraped_job(_scraped(description="A long description " * 20,
-                                         posted_at=posted, salary_raw="CHF 120k"))
+                                         posted_at=posted, salary_raw="CHF 120k"), U)
     with get_session() as session:
         stored = session.get(Job, job.id)
         assert stored.description.startswith("A long description")
         assert stored.salary_raw == "CHF 120k"
         # timezone-aware timestamps are stored as naive UTC
         assert stored.posted_at == datetime(2026, 9, 1, 6)
+
+
+def test_the_same_vacancy_is_a_separate_row_for_each_user():
+    bob = get_or_create_user("bob").id
+    alice_job, _ = upsert_scraped_job(_scraped(), U)
+    bob_job, created = upsert_scraped_job(_scraped(), bob)
+    assert created and bob_job.id != alice_job.id

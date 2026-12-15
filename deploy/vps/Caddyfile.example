@@ -1,0 +1,21 @@
+# Swiss Job Hunter MCP server. Append this block to the VPS's Caddyfile, then
+# reload Caddy (e.g. `docker exec <caddy container> caddy reload --config /etc/caddy/Caddyfile`).
+jobs.example.com {
+  # Only the MCP endpoint and the health check are served; anything else is 404.
+  @unknown not path /mcp /mcp/* /healthz
+  respond @unknown 404
+
+  # No `encode gzip zstd` here, unlike the other sites: MCP streams replies as
+  # server-sent events, and compression would hold them back.
+  reverse_proxy swissjobhunter-mcp:8000 {
+    flush_interval -1
+  }
+
+  header {
+    Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
+    X-Content-Type-Options "nosniff"
+    Referrer-Policy "no-referrer"
+    X-Frame-Options "DENY"
+    -Server
+  }
+}

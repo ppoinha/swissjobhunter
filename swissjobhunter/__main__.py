@@ -3,7 +3,8 @@ Entry point: `swissjobhunter-mcp` or `python -m swissjobhunter`.
 
 The transport comes from MCP_TRANSPORT: "stdio" (default — the client launches
 this process, e.g. via `docker run -i`) or "streamable-http" (serves
-http://MCP_HOST:MCP_PORT/mcp, protected by MCP_AUTH_TOKEN when set).
+http://MCP_HOST:MCP_PORT/mcp; every request needs a per-user bearer token,
+see users.py and `swissjobhunter-admin`).
 """
 from __future__ import annotations
 

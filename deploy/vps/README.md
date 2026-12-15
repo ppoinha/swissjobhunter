@@ -70,7 +70,8 @@ docker exec <caddy container> caddy reload --config /etc/caddy/Caddyfile
 
 It differs from the other sites in two ways: no `encode gzip zstd`, and
 `flush_interval -1`, because MCP streams replies as server-sent events. It
-only lets `/mcp` and `/healthz` through.
+only lets `/mcp`, `/healthz` and the OAuth sign-in paths (`/.well-known/…`,
+`/authorize`, `/token`, `/register`, `/revoke`, `/login`) through.
 
 Check from anywhere:
 
@@ -79,7 +80,30 @@ curl https://jobs.example.com/healthz                 # ok
 curl -i -X POST https://jobs.example.com/mcp          # 401 unauthorized: the token check works
 ```
 
-## 5. Create users and tokens
+## 5. Create users: invite codes or tokens
+
+There are two ways for a person to connect, and they can be mixed:
+
+| | Invite code (OAuth sign-in) | Token (`sjh_…`) |
+|---|---|---|
+| Works in | Claude Desktop, claude.ai web and mobile ("Add custom connector") | Claude Code, Claude Desktop via `mcp-remote`, any client that can send a header |
+| The user gets | a one-time code, entered once on the sign-in page | a long-lived token to paste into a config |
+| Needs | `PUBLIC_URL` set in `.env` (e.g. `https://jobs.example.com`) | nothing extra |
+
+**Invite code** (set `PUBLIC_URL=https://jobs.example.com` in `.env` and
+`docker compose up -d` first):
+
+```bash
+docker exec swissjobhunter-mcp swissjobhunter-admin user invite alice
+```
+
+creates the user if needed and prints a code like `ABCD-EFGH-JKLM-NPQR`, valid
+once for 7 days (`--days N` to change). Alice adds the connector in Claude,
+signs in with the code, and Claude keeps her signed in (access tokens last an
+hour and are refreshed automatically for up to 90 days of inactivity). For a
+new device or after `user signout`, give her a new invite.
+
+**Token:**
 
 ```bash
 docker exec swissjobhunter-mcp swissjobhunter-admin user add alice
@@ -93,7 +117,8 @@ docker exec swissjobhunter-mcp swissjobhunter-admin user list
 docker exec swissjobhunter-mcp swissjobhunter-admin token create alice --label phone
 docker exec swissjobhunter-mcp swissjobhunter-admin token list
 docker exec swissjobhunter-mcp swissjobhunter-admin token revoke 3
-docker exec swissjobhunter-mcp swissjobhunter-admin user disable alice   # blocks all her tokens, keeps data
+docker exec swissjobhunter-mcp swissjobhunter-admin user signout alice   # ends all her OAuth sign-ins
+docker exec swissjobhunter-mcp swissjobhunter-admin user disable alice   # blocks all her tokens and sign-ins, keeps data
 docker exec swissjobhunter-mcp swissjobhunter-admin user delete alice --yes  # removes her jobs, tokens and CVs
 ```
 
@@ -123,7 +148,20 @@ owner is called `default`: `swissjobhunter-admin user rename default alice`.)
 
 ## 7. Connect Claude
 
-Each person uses their own token.
+**With an invite code** (Claude Desktop, claude.ai web; mobile apps use the
+connectors added on the web):
+
+1. In Claude, open *Settings → Connectors* (or claude.ai/customize/connectors),
+   click *Add* → *Add custom connector*.
+2. Name: `Swiss Job Hunter`; URL: `https://jobs.example.com/mcp`. Keep the
+   sign-in method on OAuth with automatic registration. Click *Add*, then
+   *Connect*.
+3. A sign-in page opens: paste the invite code, click *Sign in*. Done.
+
+On Team and Enterprise plans only owners can add custom connectors; members
+then connect to it.
+
+**With a token** — each person uses their own.
 
 **Claude Code:**
 
@@ -147,11 +185,19 @@ claude mcp add --transport http swiss-job-hunter https://jobs.example.com/mcp \
 }
 ```
 
-**claude.ai (web and mobile) custom connectors** can't send a fixed
-`Authorization` header: they sign in with OAuth or connect without
-authentication. Static per-user tokens therefore work with Claude Code and
-Claude Desktop only. Supporting claude.ai would mean adding an OAuth
-sign-in to the server (a follow-up, not in this branch).
+### How the sign-in works, and adding Google later
+
+With `PUBLIC_URL` set, the server is an OAuth 2.1 authorization server for its
+own `/mcp` endpoint: protected-resource and authorization-server metadata,
+dynamic client registration, `/authorize` with PKCE, `/token` (authorization
+code and refresh token, rotated on every refresh), `/revoke`, and a `401` with
+`WWW-Authenticate: Bearer resource_metadata=…` on `/mcp`. `/authorize` sends
+the user to `/login`, where each configured sign-in method shows its form.
+Today that is the invite code. A Google sign-in would be a second method on
+that page (`LoginMethod` in `swissjobhunter/oauth.py`): a "Sign in with
+Google" button, Google's callback mapping the verified account to a user,
+then the same `complete_login()`. Tokens, storage and per-user data stay as
+they are. Not built yet.
 
 ## 8. Find out which job boards block the VPS
 

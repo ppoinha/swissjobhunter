@@ -58,6 +58,16 @@ class Settings(BaseSettings):
     mcp_auth_token: str = ""
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
 
+    # ── OAuth sign-in (HTTP mode) ─────────────────────────────────────────────
+    # The server's public base URL, e.g. https://jobs.example.com. Set → the
+    # server is also an OAuth 2.1 authorization server, so Claude's "Add custom
+    # connector" dialog (Desktop, web, mobile) can sign users in with an invite
+    # code. Empty → only bearer tokens (sjh_…) are accepted.
+    public_url: str = ""
+    invite_ttl_days: int = 7
+    oauth_access_token_ttl_seconds: int = 3600
+    oauth_refresh_token_ttl_days: int = 90
+
     # ── Users ──────────────────────────────────────────────────────────────────
     # stdio mode has no tokens: every call acts as this user (created on first
     # use). In HTTP mode the user comes from the bearer token instead.

@@ -7,6 +7,9 @@ Run it where the server's data lives, e.g. inside the running container:
 
 Commands:
     user add NAME [--no-token] [--label L]   create a user (and print their first token)
+    user invite NAME [--days N]              one-time invite code for the OAuth sign-in page
+                                             (creates the user if needed; needs PUBLIC_URL)
+    user signout NAME                        revoke every OAuth sign-in of a user
     user list                                users, job counts, active tokens
     user disable NAME | user enable NAME     refuse / allow all of a user's tokens, data kept
     user rename OLD NEW                      e.g. the migrated "default" user → your name
@@ -76,6 +79,10 @@ def main(argv: Optional[list[str]] = None) -> int:
     p.add_argument("name")
     p.add_argument("--no-token", action="store_true")
     p.add_argument("--label")
+    p = user.add_parser("invite")
+    p.add_argument("name")
+    p.add_argument("--days", type=int)
+    user.add_parser("signout").add_argument("name")
     user.add_parser("list")
     for action in ("disable", "enable"):
         user.add_parser(action).add_argument("name")
@@ -120,6 +127,22 @@ def main(argv: Optional[list[str]] = None) -> int:
                 print(f"Created user {u.name} (id {u.id}).")
                 if not args.no_token:
                     _print_token(*users.create_token(u.name, args.label))
+            elif args.action == "invite":
+                from .config import settings
+                from .oauth import create_invite
+                code, expires = create_invite(args.name, args.days)
+                print(f"Invite code for {users.normalize_user_name(args.name)}, valid once until "
+                      f"{expires:%Y-%m-%d %H:%M} UTC:\n\n    {code}\n")
+                where = f"{settings.public_url.rstrip('/')}/mcp" if settings.public_url else "<server URL>/mcp"
+                print(f"In Claude: Settings → Connectors → Add custom connector → {where}\n"
+                      "then enter this code on the sign-in page.")
+                if not settings.public_url:
+                    print("\nwarning: PUBLIC_URL is not set, so the server has no sign-in page yet.",
+                          file=sys.stderr)
+            elif args.action == "signout":
+                from .oauth import sign_out_user
+                n = sign_out_user(users.get_user(args.name).id)
+                print(f"Revoked {n} OAuth token(s) of {args.name}.")
             elif args.action == "list":
                 for u in users.list_users():
                     flag = " (disabled)" if u["disabled"] else ""

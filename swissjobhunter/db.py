@@ -90,6 +90,62 @@ class ApiToken(Base):
     revoked_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
 
 
+class Invite(Base):
+    """A one-time sign-in code for the OAuth login page. Only its hash is stored."""
+    __tablename__ = "invites"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    code_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    expires_at: Mapped[datetime] = mapped_column(DateTime)
+    used_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+
+
+class OAuthClient(Base):
+    """An MCP client registered through OAuth dynamic client registration."""
+    __tablename__ = "oauth_clients"
+
+    client_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    info_json: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class OAuthPending(Base):
+    """An /authorize request waiting for the user to sign in on the login page."""
+    __tablename__ = "oauth_pending"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    client_id: Mapped[str] = mapped_column(String(64))
+    params_json: Mapped[str] = mapped_column(Text)
+    expires_at: Mapped[datetime] = mapped_column(DateTime)
+
+
+class OAuthGrant(Base):
+    """
+    An authorization code, access token or refresh token, stored by hash.
+
+    A sign-in creates one `family`: its code, and every access/refresh token
+    issued from it or rotated from those. Revoking one revokes the family.
+    """
+    __tablename__ = "oauth_grants"
+
+    token_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    kind: Mapped[str] = mapped_column(String(10))          # code | access | refresh
+    family: Mapped[str] = mapped_column(String(64), index=True)
+    client_id: Mapped[str] = mapped_column(String(64), index=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    scopes: Mapped[str] = mapped_column(String(500), default="")
+    resource: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
+    # Authorization codes only: PKCE and redirect binding.
+    code_challenge: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
+    redirect_uri: Mapped[Optional[str]] = mapped_column(String(1000), nullable=True)
+    redirect_uri_explicit: Mapped[Optional[bool]] = mapped_column(nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    expires_at: Mapped[datetime] = mapped_column(DateTime)
+    revoked_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+
+
 class Job(Base):
     """A user's deduplicated job record."""
     __tablename__ = "jobs"

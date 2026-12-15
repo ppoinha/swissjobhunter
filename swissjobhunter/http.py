@@ -14,6 +14,10 @@ is decided per request by the server, never by anything the client sends.
 
 GET /healthz answers without a token, for container health checks; it reveals
 nothing but "ok".
+
+With PUBLIC_URL set, the server is also an OAuth authorization server (see
+oauth.py), for clients that can only sign in, such as Claude's "Add custom
+connector" dialog. The sjh_ tokens keep working in that mode too.
 """
 from __future__ import annotations
 
@@ -71,8 +75,59 @@ async def _healthz(_: Request) -> PlainTextResponse:
     return PlainTextResponse("ok")
 
 
+def _enable_oauth(mcp: Any, public_url: str) -> None:
+    """
+    Turn the MCP server into an OAuth 2.1 authorization + resource server.
+
+    The SDK then serves the metadata documents, /register, /authorize, /token
+    and /revoke, and answers unauthenticated /mcp requests with 401 and a
+    WWW-Authenticate header pointing at the protected-resource metadata.
+    MCPServer only takes these in its constructor, and the server object is
+    created at import (the tools are registered on it), so they are set here.
+    """
+    from mcp.server.auth.provider import ProviderTokenVerifier
+    from mcp.server.auth.settings import AuthSettings, ClientRegistrationOptions, RevocationOptions
+
+    from .oauth import SwissJobHunterOAuthProvider
+
+    base = public_url.rstrip("/")
+    provider = SwissJobHunterOAuthProvider(base)
+    mcp.settings.auth = AuthSettings(
+        issuer_url=base,
+        resource_server_url=f"{base}/mcp",
+        # Claude asks for offline_access to get refresh tokens; it must be listed.
+        client_registration_options=ClientRegistrationOptions(
+            enabled=True, valid_scopes=["mcp", "offline_access"],
+            default_scopes=["mcp", "offline_access"]),
+        revocation_options=RevocationOptions(enabled=True),
+        # Tokens are looked up in our own database, which records the resource.
+        validate_token_resource=False,
+    )
+    mcp._auth_server_provider = provider
+    mcp._token_verifier = ProviderTokenVerifier(provider)
+
+
 def build_http_app(mcp: Any) -> ASGIApp:
-    """The MCP streamable-HTTP app (served at /mcp) behind per-user token auth."""
+    """
+    The MCP streamable-HTTP app (served at /mcp).
+
+    With PUBLIC_URL set: OAuth sign-in (invite codes) plus the sjh_ bearer
+    tokens, both verified by the SDK's auth layer. Without it: bearer tokens
+    only, checked by UserTokenMiddleware.
+    """
+    if settings.public_url:
+        from .oauth import login_routes
+
+        _enable_oauth(mcp, settings.public_url)
+        app = mcp.streamable_http_app(host=settings.mcp_host)
+        app.add_route("/healthz", _healthz, methods=["GET"])
+        for route in login_routes():
+            app.router.routes.append(route)
+        return app
+
+    mcp.settings.auth = None
+    mcp._auth_server_provider = None
+    mcp._token_verifier = None
     app = mcp.streamable_http_app(host=settings.mcp_host)
     app.add_route("/healthz", _healthz, methods=["GET"])
     if not users.any_credentials():

@@ -1,8 +1,9 @@
 # Swiss Job Hunter MCP server. Append this block to the VPS's Caddyfile, then
 # reload Caddy (e.g. `docker exec <caddy container> caddy reload --config /etc/caddy/Caddyfile`).
 jobs.example.com {
-  # Only the MCP endpoint and the health check are served; anything else is 404.
-  @unknown not path /mcp /mcp/* /healthz
+  # Only the MCP endpoint, the OAuth sign-in endpoints and the health check
+  # are served; anything else is 404.
+  @unknown not path /mcp /mcp/* /healthz /.well-known/* /authorize /token /register /revoke /login /login/*
   respond @unknown 404
 
   # No `encode gzip zstd` here, unlike the other sites: MCP streams replies as

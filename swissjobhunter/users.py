@@ -143,6 +143,9 @@ def delete_user(name: str) -> dict[str, int]:
     """Delete a user with all their jobs, tokens and CV files. Not reversible."""
     user = get_user(name)
     with get_session() as session:
+        from .db import Invite, OAuthGrant
+        session.query(OAuthGrant).filter(OAuthGrant.user_id == user.id).delete()
+        session.query(Invite).filter(Invite.user_id == user.id).delete()
         jobs = session.query(Job).filter(Job.user_id == user.id).delete()
         tokens = session.query(ApiToken).filter(ApiToken.user_id == user.id).delete()
         session.query(User).filter(User.id == user.id).delete()
@@ -256,6 +259,13 @@ def current_user_id(ctx: Any) -> int:
     scope = getattr(request, "scope", None)
     if scope is not None:
         user_id = scope.get(SCOPE_KEY)
+        if user_id is None:
+            # OAuth mode: the SDK's auth middleware verified the token and put
+            # it in scope["user"]; its subject is the user id (see oauth.py).
+            token = getattr(scope.get("user"), "access_token", None)
+            subject = getattr(token, "subject", None)
+            if subject is not None and str(subject).isdigit():
+                user_id = int(subject)
         if user_id is None:
             raise PermissionError("Unauthenticated request.")
         return int(user_id)

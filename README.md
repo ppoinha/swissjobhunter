@@ -318,7 +318,11 @@ swissjobhunter-admin token revoke <id>
 ```
 
 (In Docker: `docker exec <container> swissjobhunter-admin …`.) Each person puts
-their own token in their MCP client's `Authorization: Bearer …` header. The server
+their own token in their MCP client's `Authorization: Bearer …` header. With
+`PUBLIC_URL` set, people can instead sign in from Claude's "Add custom
+connector" dialog (Desktop, web, mobile) with a one-time invite code
+(`swissjobhunter-admin user invite alice`); see
+[`deploy/vps/README.md`](deploy/vps/README.md). The server
 maps the token to a user id on every request, and every tool reads and writes only
 that user's data:
 
@@ -478,6 +482,7 @@ All settings are environment variables and all are optional. See [`.env.example`
 | `MCP_TRANSPORT` | `stdio` | `stdio` or `streamable-http` |
 | `MCP_HOST` / `MCP_PORT` | `0.0.0.0` / `8000` (image) | HTTP listen address inside the container |
 | `MCP_AUTH_TOKEN` | *(empty)* | HTTP mode always needs a per-user token (see [Multiple users](#multiple-users)); this optional legacy shared token also works and acts as `MCP_USER` |
+| `PUBLIC_URL` | *(empty)* | Public `https://…` address; enables OAuth sign-in with invite codes for Claude's "Add custom connector" |
 | `MCP_USER` | `default` | The user stdio mode and `MCP_AUTH_TOKEN` act as |
 | `LEGACY_OWNER` | `default` | Upgrading from the single-user server: who gets the existing jobs and CVs |
 | `MCP_BIND` | `127.0.0.1` | *docker compose only:* host interface for the port; `0.0.0.0` = your whole network |

@@ -242,6 +242,29 @@ Each build is also tagged `:multiuser-<run number>`; set
 `SJH_IMAGE=ghcr.io/ppoinha/swissjobhunter-mcp:multiuser-<n>` in `.env` to pin
 or roll back to one.
 
+## Terms and privacy notice
+
+With `PUBLIC_URL` set, the sign-in page has a required "I agree to the Terms of
+use and the Privacy notice" checkbox, and the server serves `/terms` and
+`/privacy`. The version each user accepted, and when, is stored on the user.
+
+- **They are templates, not legal advice.** Read them, adapt them to what you
+  actually do, and have them checked for your situation (the Swiss FADP, and
+  the GDPR if you serve people in the EU) before relying on them.
+- Your details come from `.env`: `OPERATOR_NAME`, `OPERATOR_CONTACT` (an
+  address people can write to about their data) and `OPERATOR_JURISDICTION`.
+  Nothing personal needs to go into the repository.
+- To change the texts, copy `swissjobhunter/legal_texts/terms.html` and
+  `privacy.html` into a folder in the data volume (e.g. `/data/legal`), edit
+  them, and set `LEGAL_DIR=/data/legal`. The same `$operator_name`-style
+  placeholders work there.
+- After any change, raise `TERMS_VERSION` (e.g. `2`) and restart. Signed-in
+  users keep their connection, but their next tool call answers with a
+  one-time link to `/terms/accept`; Claude shows it, they accept, and carry on.
+  Users with `sjh_` tokens get the same link on their first call.
+- `TERMS_VERSION=` (empty) turns acceptance off.
+- `swissjobhunter-admin user list` shows who accepted which version.
+
 ## Privacy notes
 
 - CVs, notes and statuses of every user are stored **unencrypted** on the VPS

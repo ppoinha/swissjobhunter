@@ -10,7 +10,7 @@ Commands:
     user invite NAME [--days N]              one-time invite code for the OAuth sign-in page
                                              (creates the user if needed; needs PUBLIC_URL)
     user signout NAME                        revoke every OAuth sign-in of a user
-    user list                                users, job counts, active tokens
+    user list                                users, job counts, tokens, terms accepted
     user disable NAME | user enable NAME     refuse / allow all of a user's tokens, data kept
     user rename OLD NEW                      e.g. the migrated "default" user → your name
     user delete NAME --yes                   delete the user, their jobs, tokens and CVs
@@ -146,8 +146,10 @@ def main(argv: Optional[list[str]] = None) -> int:
             elif args.action == "list":
                 for u in users.list_users():
                     flag = " (disabled)" if u["disabled"] else ""
+                    terms = (f"terms v{u['terms_version']} {u['terms_accepted'][:10]}"
+                             if u["terms_version"] else "terms not accepted")
                     print(f"{u['id']:>4}  {u['name']:<24} {u['jobs']:>5} jobs  "
-                          f"{u['active_tokens']} active token(s){flag}")
+                          f"{u['active_tokens']} active token(s)  {terms}{flag}")
             elif args.action in ("disable", "enable"):
                 users.set_disabled(args.name, args.action == "disable")
                 print(f"User {args.name} {args.action}d.")

@@ -322,7 +322,9 @@ their own token in their MCP client's `Authorization: Bearer …` header. With
 `PUBLIC_URL` set, people can instead sign in from Claude's "Add custom
 connector" dialog (Desktop, web, mobile) with a one-time invite code
 (`swissjobhunter-admin user invite alice`); see
-[`deploy/vps/README.md`](deploy/vps/README.md). The server
+[`deploy/vps/README.md`](deploy/vps/README.md). Users then accept terms of use
+and a privacy notice (`/terms`, `/privacy`; editable templates, not legal advice).
+The server
 maps the token to a user id on every request, and every tool reads and writes only
 that user's data:
 
@@ -483,6 +485,9 @@ All settings are environment variables and all are optional. See [`.env.example`
 | `MCP_HOST` / `MCP_PORT` | `0.0.0.0` / `8000` (image) | HTTP listen address inside the container |
 | `MCP_AUTH_TOKEN` | *(empty)* | HTTP mode always needs a per-user token (see [Multiple users](#multiple-users)); this optional legacy shared token also works and acts as `MCP_USER` |
 | `PUBLIC_URL` | *(empty)* | Public `https://…` address; enables OAuth sign-in with invite codes for Claude's "Add custom connector" |
+| `TERMS_VERSION` | `1` | With `PUBLIC_URL`: version of the terms users must accept; raise it after changing the texts, empty turns acceptance off |
+| `OPERATOR_NAME` / `OPERATOR_CONTACT` / `OPERATOR_JURISDICTION` | placeholders / `Switzerland` | Filled into the terms and privacy templates |
+| `LEGAL_DIR` | *(empty)* | Folder with your own `terms.html` / `privacy.html` instead of the bundled templates |
 | `MCP_USER` | `default` | The user stdio mode and `MCP_AUTH_TOKEN` act as |
 | `LEGACY_OWNER` | `default` | Upgrading from the single-user server: who gets the existing jobs and CVs |
 | `MCP_BIND` | `127.0.0.1` | *docker compose only:* host interface for the port; `0.0.0.0` = your whole network |

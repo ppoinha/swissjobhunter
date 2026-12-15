@@ -73,6 +73,9 @@ class User(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     # Set → every token of this user is refused, data is kept.
     disabled_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    # The TERMS_VERSION the user last accepted, and when (see legal.py).
+    terms_version: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
+    terms_accepted_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
 
 
 class ApiToken(Base):
@@ -222,6 +225,7 @@ def init_db(database_url: Optional[str] = None) -> None:
 
     _migrate_single_user_jobs(engine)
     Base.metadata.create_all(bind=engine)
+    _add_missing_columns(engine)
     if _engine is not None:
         _engine.dispose()
     _engine = engine
@@ -258,6 +262,22 @@ def _migrate_single_user_jobs(engine: Engine) -> None:
         conn.execute(text("CREATE INDEX IF NOT EXISTS ix_jobs_user_id ON jobs (user_id)"))
         conn.execute(text("CREATE UNIQUE INDEX uq_jobs_user_dedup ON jobs (user_id, dedup_hash)"))
     log.warning("Migrated the single-user database: all existing jobs now belong to user %r.", owner)
+
+
+# Columns added to existing tables after their first release: (table, column, SQL type).
+_ADDED_COLUMNS = [
+    ("users", "terms_version", "VARCHAR(50)"),
+    ("users", "terms_accepted_at", "DATETIME"),
+]
+
+
+def _add_missing_columns(engine: Engine) -> None:
+    """create_all() never alters existing tables: add columns introduced later."""
+    insp = inspect(engine)
+    for table, column, sql_type in _ADDED_COLUMNS:
+        if table in insp.get_table_names() and column not in {c["name"] for c in insp.get_columns(table)}:
+            with engine.begin() as conn:
+                conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {column} {sql_type}"))
 
 
 @contextmanager

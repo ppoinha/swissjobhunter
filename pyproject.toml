@@ -39,6 +39,9 @@ swissjobhunter-admin = "swissjobhunter.admin:main"
 [tool.setuptools.packages.find]
 include = ["swissjobhunter*"]
 
+[tool.setuptools.package-data]
+"swissjobhunter.legal_texts" = ["*.html"]
+
 [tool.ruff]
 line-length = 110
 target-version = "py311"

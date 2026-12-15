@@ -68,6 +68,19 @@ class Settings(BaseSettings):
     oauth_access_token_ttl_seconds: int = 3600
     oauth_refresh_token_ttl_days: int = 90
 
+    # ── Terms of use and privacy notice (needs PUBLIC_URL) ─────────────────────
+    # Users must accept them on the sign-in page. Raise TERMS_VERSION after
+    # changing the texts: everyone is asked to accept again. Empty = no terms.
+    terms_version: str = "1"
+    # Filled into the templates (swissjobhunter/legal_texts/*.html), so the texts
+    # carry the operator's details without them being in the repository.
+    operator_name: str = "[operator name]"
+    operator_contact: str = "[contact e-mail]"
+    operator_jurisdiction: str = "Switzerland"
+    # A folder with your own terms.html / privacy.html (same placeholders),
+    # e.g. /data/legal. Empty = the bundled templates.
+    legal_dir: str = ""
+
     # ── Users ──────────────────────────────────────────────────────────────────
     # stdio mode has no tokens: every call acts as this user (created on first
     # use). In HTTP mode the user comes from the bearer token instead.

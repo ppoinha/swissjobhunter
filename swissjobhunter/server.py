@@ -34,7 +34,7 @@ from mcp.types import ToolAnnotations
 from pydantic import Field
 from sqlalchemy import func, or_
 
-from . import __version__, pipeline, users
+from . import __version__, legal, pipeline, users
 from . import cv as cvstore
 from .config import settings
 from .db import Job, JobStatus, get_session, utcnow
@@ -115,9 +115,12 @@ def _anticipated(fn: _F) -> _F:
 
 def _uid(ctx: Context) -> int:
     try:
-        return users.current_user_id(ctx)
+        user_id = users.current_user_id(ctx)
     except PermissionError as exc:
         raise ToolError(str(exc)) from exc
+    if legal.needs_acceptance(user_id):
+        raise ToolError(legal.acceptance_message(user_id))
+    return user_id
 
 
 def _user_jobs(session: Any, user_id: int) -> Any:

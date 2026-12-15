@@ -136,3 +136,23 @@ def test_single_user_data_is_migrated_to_the_legacy_owner(isolated_data, monkeyp
         session.query(Job).update({Job.dedup_hash: db.make_dedup_hash("Data Engineer", "Acme", "Zürich")})
     assert db.upsert_scraped_job(scraped, owner.id)[1] is False
     assert db.upsert_scraped_job(scraped, other)[1] is True
+
+
+def test_users_table_from_before_the_terms_gets_the_new_columns(isolated_data):
+    import sqlite3
+
+    path = isolated_data / "users-v1.db"
+    conn = sqlite3.connect(path)
+    conn.executescript("""
+        CREATE TABLE users (id INTEGER PRIMARY KEY, name VARCHAR(100) NOT NULL UNIQUE,
+                            created_at DATETIME, disabled_at DATETIME);
+        INSERT INTO users (name, created_at) VALUES ('alice', '2026-12-01');
+    """)
+    conn.commit()
+    conn.close()
+
+    db.init_db(f"sqlite:///{path}")
+    db.init_db(f"sqlite:///{path}")  # a second start changes nothing
+
+    alice = users.get_user("alice")
+    assert alice is not None and alice.terms_version is None

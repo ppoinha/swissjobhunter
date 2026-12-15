@@ -116,12 +116,13 @@ def build_http_app(mcp: Any) -> ASGIApp:
     only, checked by UserTokenMiddleware.
     """
     if settings.public_url:
+        from .legal import legal_routes
         from .oauth import login_routes
 
         _enable_oauth(mcp, settings.public_url)
         app = mcp.streamable_http_app(host=settings.mcp_host)
         app.add_route("/healthz", _healthz, methods=["GET"])
-        for route in login_routes():
+        for route in login_routes() + legal_routes():
             app.router.routes.append(route)
         return app
 

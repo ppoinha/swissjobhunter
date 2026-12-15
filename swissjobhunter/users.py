@@ -116,6 +116,9 @@ def list_users() -> list[dict[str, Any]]:
                 "jobs": session.query(Job).filter(Job.user_id == u.id).count(),
                 "active_tokens": session.query(ApiToken).filter(
                     ApiToken.user_id == u.id, ApiToken.revoked_at.is_(None)).count(),
+                "terms_version": u.terms_version,
+                "terms_accepted": (u.terms_accepted_at.isoformat(timespec="seconds")
+                                   if u.terms_accepted_at else None),
             })
         return out
 

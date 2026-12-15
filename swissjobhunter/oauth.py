@@ -55,7 +55,7 @@ from starlette.requests import Request
 from starlette.responses import HTMLResponse, RedirectResponse, Response
 from starlette.routing import Route
 
-from . import users
+from . import legal, users
 from .config import settings
 from .db import Invite, OAuthClient, OAuthGrant, OAuthPending, User, get_session, utcnow
 
@@ -116,8 +116,9 @@ class LoginMethod(Protocol):
 
     `form(req_id)` returns the HTML fragment shown on the page (a form or a
     button); `routes()` the HTTP routes it needs. When a user has proven who
-    they are, the method calls `complete_login(req_id, user_id)` and returns
-    the redirect it gives.
+    they are, the method calls `complete_login(req_id, user_id, terms_accepted=...)`
+    and returns the redirect it gives. Forms must include `legal.agree_checkbox()`
+    and pass `legal.agreed(form)` as terms_accepted.
     """
 
     name: str
@@ -140,6 +141,7 @@ class InviteCodeLogin:
   <label for="code">Invite code</label>
   <input id="code" name="code" autocomplete="one-time-code" placeholder="XXXX-XXXX-XXXX-XXXX"
          required autofocus spellcheck="false">
+  {legal.agree_checkbox()}
   {err}
   <button type="submit">Sign in</button>
   <p class="hint">You get an invite code from whoever runs this server. It works once.</p>
@@ -153,11 +155,14 @@ class InviteCodeLogin:
         req_id = str(form.get("req", ""))
         if _load_pending(req_id) is None:
             return _expired_page()
+        if not legal.agreed(form):
+            # Checked before redeeming, so the invite code is not used up.
+            return login_page(req_id, errors={self.name: "Please accept the terms to continue."}, status=400)
         user_id = redeem_invite(str(form.get("code", "")))
         if user_id is None:
             return login_page(req_id, errors={self.name: "That code is not valid, already used or expired."},
                               status=400)
-        return complete_login(req_id, user_id)
+        return complete_login(req_id, user_id, terms_accepted=True)
 
 
 LOGIN_METHODS: list[LoginMethod] = [InviteCodeLogin()]
@@ -181,12 +186,15 @@ _PAGE = """<!DOCTYPE html>
  button{{margin-top:14px;width:100%;padding:11px;border:0;border-radius:8px;background:#c8102e;
         color:#fff;font-size:15px;font-weight:600;cursor:pointer}}
  .error{{color:#c8102e;font-size:14px;margin:8px 0 0}} .hint{{color:#5b6475;font-size:13px}}
+ .agree{{display:flex;gap:8px;align-items:flex-start;font-size:14px;margin-top:12px;font-weight:400}}
+ .agree input{{width:auto;margin-top:3px}} a{{color:#c8102e}}
  hr{{border:0;border-top:1px solid #e3e6ec;margin:20px 0}}
 </style></head>
 <body><main>
 <h1>Swiss Job Hunter</h1>
 <p class="sub">Sign in to connect <b>{client}</b>.</p>
 {methods}
+<p class="hint" style="margin-top:18px">{legal}</p>
 </main></body></html>"""
 
 
@@ -197,10 +205,16 @@ def login_page(req_id: str, errors: Optional[dict[str, str]] = None, status: int
     client = _get_client_sync(pending.client_id)
     client_name = (client.client_name if client and client.client_name else "your MCP client")
     methods = "<hr>".join(m.form(req_id, (errors or {}).get(m.name)) for m in LOGIN_METHODS)
-    return HTMLResponse(_PAGE.format(client=html.escape(client_name), methods=methods), status_code=status,
+    return HTMLResponse(_PAGE.format(client=html.escape(client_name), methods=methods, legal=_legal_links()), status_code=status,
                         headers={"Cache-Control": "no-store", "X-Frame-Options": "DENY",
                                  "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; "
                                                             "form-action 'self'"})
+
+
+def _legal_links() -> str:
+    if not legal.terms_required():
+        return ""
+    return '<a href="/terms" target="_blank">Terms of use</a> · <a href="/privacy" target="_blank">Privacy notice</a>'
 
 
 def _expired_page() -> Response:
@@ -233,13 +247,18 @@ def _load_pending(req_id: str) -> Optional[OAuthPending]:
         return pending
 
 
-def complete_login(req_id: str, user_id: int) -> Response:
+def complete_login(req_id: str, user_id: int, terms_accepted: bool = False) -> Response:
     """
     Finish an /authorize request for `user_id`: issue a code, redirect to the client.
 
     Called by a LoginMethod once it has established who the user is. The
-    pending request is consumed, so a sign-in link works only once.
+    pending request is consumed, so a sign-in link works only once. When terms
+    are required (legal.terms_required()) the user must have ticked the box.
     """
+    if legal.terms_required():
+        if not terms_accepted:
+            return login_page(req_id, status=400)
+        legal.record_acceptance(user_id)
     with get_session() as session:
         pending = session.get(OAuthPending, req_id)
         if pending is None or pending.expires_at < utcnow():

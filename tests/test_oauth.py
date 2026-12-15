@@ -18,7 +18,7 @@ from urllib.parse import parse_qs, urlparse
 import httpx
 import pytest
 
-from swissjobhunter import oauth, users
+from swissjobhunter import legal, oauth, users
 from swissjobhunter.config import settings
 from swissjobhunter.db import Invite, get_session, utcnow
 from swissjobhunter.http import build_http_app
@@ -79,7 +79,7 @@ async def sign_in(http: httpx.AsyncClient, client_id: str, invite: str) -> dict:
     page = await http.get("/login", params={"req": req})
     assert page.status_code == 200 and "Invite code" in page.text and "Claude" in page.text
 
-    done = await http.post("/login/invite", data={"req": req, "code": invite})
+    done = await http.post("/login/invite", data={"req": req, "code": invite, "accept_terms": "yes"})
     assert done.status_code == 302, done.text
     back = urlparse(done.headers["location"])
     assert back.geturl().startswith(REDIRECT)
@@ -174,7 +174,7 @@ async def test_wrong_code_shows_the_page_again():
             "response_type": "code", "client_id": client_id, "redirect_uri": REDIRECT,
             "code_challenge": challenge, "code_challenge_method": "S256", "state": "s"})
         req = parse_qs(urlparse(response.headers["location"]).query)["req"][0]
-        wrong = await http.post("/login/invite", data={"req": req, "code": "AAAA-BBBB-CCCC-DDDD"})
+        wrong = await http.post("/login/invite", data={"req": req, "code": "AAAA-BBBB-CCCC-DDDD", "accept_terms": "yes"})
         assert wrong.status_code == 400 and "not valid" in wrong.text
         stale = await http.post("/login/invite", data={"req": "nope", "code": "x"})
         assert stale.status_code == 400 and "expired" in stale.text
@@ -229,6 +229,10 @@ async def test_admin_api_tokens_still_work_in_oauth_mode():
     async with app_client() as http:
         users.create_user("carol")
         token, _ = users.create_token("carol")
+        # Token users never saw the sign-in page: the first call asks them to accept the terms.
+        first = await mcp_call(http, token, "save_cv", {"text": CV_A})
+        assert first.get("isError") and f"{BASE}/terms/accept?t=" in first["content"][0]["text"]
+        legal.record_acceptance(users.get_user("carol").id)
         result = await mcp_call(http, token, "save_cv", {"text": CV_A})
         assert not result.get("isError"), result
         assert (settings.cv_dir(users.get_user("carol").id) / "default.txt").is_file()

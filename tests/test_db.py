@@ -70,3 +70,13 @@ def test_the_same_vacancy_is_a_separate_row_for_each_user():
     alice_job, _ = upsert_scraped_job(_scraped(), U)
     bob_job, created = upsert_scraped_job(_scraped(), bob)
     assert created and bob_job.id != alice_job.id
+
+
+def test_a_full_disk_gives_a_clear_startup_error(tmp_path, monkeypatch):
+    import shutil
+
+    from swissjobhunter import db
+
+    monkeypatch.setattr(shutil, "disk_usage", lambda _: shutil._ntuple_diskusage(10**9, 10**9, 1024))
+    with pytest.raises(SystemExit, match="MB free on the disk"):
+        db.init_db(f"sqlite:///{tmp_path}/full.db")

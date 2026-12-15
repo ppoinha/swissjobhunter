@@ -238,6 +238,18 @@ docker compose pull
 docker compose up -d
 ```
 
+Every update leaves the previous image (about 2 GB) behind. Clean up after
+updating, and keep a few GB free for the next pull:
+
+```bash
+docker image prune -a      # removes images no container uses
+df -h /                    # check free space
+```
+
+If the disk fills up, the server stops at start with "Only N MB free on the
+disk" (older images: SQLite's `disk I/O error`). Free space, then
+`docker compose up -d` again.
+
 Each build is also tagged `:multiuser-<run number>`; set
 `SJH_IMAGE=ghcr.io/ppoinha/swissjobhunter-mcp:multiuser-<n>` in `.env` to pin
 or roll back to one.

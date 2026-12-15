@@ -16,6 +16,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import re
+import shutil
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from enum import Enum
@@ -210,7 +211,9 @@ def init_db(database_url: Optional[str] = None) -> None:
     global _engine, _SessionLocal
     url = database_url or settings.resolved_database_url
     if url.startswith("sqlite:///"):
-        Path(url.removeprefix("sqlite:///")).parent.mkdir(parents=True, exist_ok=True)
+        folder = Path(url.removeprefix("sqlite:///")).parent
+        folder.mkdir(parents=True, exist_ok=True)
+        _check_free_space(folder)
 
     engine = create_engine(
         url,
@@ -233,6 +236,22 @@ def init_db(database_url: Optional[str] = None) -> None:
 
     from .users import migrate_legacy_cvs  # users imports this module
     migrate_legacy_cvs()
+
+
+_MIN_FREE_BYTES = 50 * 1024 * 1024
+
+
+def _check_free_space(folder: Path) -> None:
+    """A full disk makes SQLite fail with a bare "disk I/O error": say what it is."""
+    try:
+        free = shutil.disk_usage(folder).free
+    except OSError:
+        return
+    if free < _MIN_FREE_BYTES:
+        raise SystemExit(
+            f"Only {free // (1024 * 1024)} MB free on the disk holding {folder}: the database can't be "
+            "opened. Free up space on the host (e.g. `docker image prune -a`, `docker system df`) and start "
+            "again.")
 
 
 def _migrate_single_user_jobs(engine: Engine) -> None:

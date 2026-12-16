@@ -103,6 +103,13 @@ signs in with the code, and Claude keeps her signed in (access tokens last an
 hour and are refreshed automatically for up to 90 days of inactivity). For a
 new device or after `user signout`, give her a new invite.
 
+If a code is refused, `user invites alice` shows each of her invites as
+`valid`, `used` or `expired` (times in UTC), and the server log says why it
+refused one (`docker compose logs | grep -i invite`). A code is used up the
+moment the sign-in page accepts it: if Claude then fails to finish connecting,
+the code is gone and she needs a new one. Codes ignore case and dashes and
+never contain 0, O, 1 or I.
+
 **Token:**
 
 ```bash

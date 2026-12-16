@@ -96,16 +96,42 @@ def redeem_invite(code: str) -> Optional[int]:
     """The user id of a valid, unused invite code, which is used up. None otherwise."""
     normalized = _normalize_invite(code)
     if len(normalized) != 16:
+        log.warning("Invite code refused: %d characters instead of 16.", len(normalized))
         return None
     with get_session() as session:
         invite = session.query(Invite).filter(Invite.code_hash == _hash(normalized)).first()
-        if invite is None or invite.used_at is not None or invite.expires_at < utcnow():
+        if invite is None:
+            log.warning("Invite code refused: unknown code.")
+            return None
+        if invite.used_at is not None:
+            log.warning("Invite code refused: invite %s was already used at %s.", invite.id, invite.used_at)
+            return None
+        if invite.expires_at < utcnow():
+            log.warning("Invite code refused: invite %s expired at %s.", invite.id, invite.expires_at)
             return None
         user = session.get(User, invite.user_id)
         if user is None or user.disabled_at is not None:
+            log.warning("Invite code refused: invite %s belongs to a disabled user.", invite.id)
             return None
         invite.used_at = utcnow()
+        log.info("Invite %s redeemed by user id %s.", invite.id, user.id)
         return user.id
+
+
+def list_invites(user_name: Optional[str] = None) -> list[dict]:
+    """Invites (newest first), optionally for one user: id, user, created, expires, used, state."""
+    now = utcnow()
+    with get_session() as session:
+        query = session.query(Invite, User).join(User, User.id == Invite.user_id)
+        if user_name:
+            query = query.filter(User.name == users.normalize_user_name(user_name))
+        out = []
+        for invite, user in query.order_by(Invite.created_at.desc()).all():
+            state = ("used" if invite.used_at else "expired" if invite.expires_at < now
+                     else "user disabled" if user.disabled_at else "valid")
+            out.append({"id": invite.id, "user": user.name, "created": invite.created_at,
+                        "expires": invite.expires_at, "used": invite.used_at, "state": state})
+        return out
 
 
 # ── sign-in methods ───────────────────────────────────────────────────────────

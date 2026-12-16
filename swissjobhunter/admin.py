@@ -8,6 +8,7 @@ Run it where the server's data lives, e.g. inside the running container:
 Commands:
     user add NAME [--no-token] [--label L]   create a user (and print their first token)
     user invite NAME [--days N]              one-time invite code for the OAuth sign-in page
+    user invites [NAME]                      invites with their state (valid/used/expired), UTC
                                              (creates the user if needed; needs PUBLIC_URL)
     user signout NAME                        revoke every OAuth sign-in of a user
     user list                                users, job counts, tokens, terms accepted
@@ -82,6 +83,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     p = user.add_parser("invite")
     p.add_argument("name")
     p.add_argument("--days", type=int)
+    user.add_parser("invites").add_argument("name", nargs="?")
     user.add_parser("signout").add_argument("name")
     user.add_parser("list")
     for action in ("disable", "enable"):
@@ -139,6 +141,15 @@ def main(argv: Optional[list[str]] = None) -> int:
                 if not settings.public_url:
                     print("\nwarning: PUBLIC_URL is not set, so the server has no sign-in page yet.",
                           file=sys.stderr)
+            elif args.action == "invites":
+                from .oauth import list_invites
+                rows = list_invites(args.name)
+                if not rows:
+                    print("No invites.")
+                for r in rows:
+                    used = f"  used {r['used']:%Y-%m-%d %H:%M}" if r["used"] else ""
+                    print(f"{r['id']:>4}  {r['user']:<24} created {r['created']:%Y-%m-%d %H:%M}  "
+                          f"expires {r['expires']:%Y-%m-%d %H:%M}  {r['state']}{used}")
             elif args.action == "signout":
                 from .oauth import sign_out_user
                 n = sign_out_user(users.get_user(args.name).id)

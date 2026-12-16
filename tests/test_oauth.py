@@ -164,6 +164,10 @@ async def test_invite_codes_work_once_and_expire():
         with pytest.raises(AssertionError):
             await sign_in(http, client_id, old)
 
+    states = [r["state"] for r in oauth.list_invites("alice")]
+    assert sorted(states) == ["expired", "used"]
+    assert oauth.list_invites("nobody") == []
+
 
 async def test_wrong_code_shows_the_page_again():
     async with app_client() as http:

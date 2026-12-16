@@ -5,14 +5,16 @@
 #   docker compose up -d      # MCP endpoint: http://<this machine>:8000/mcp
 #
 # Configure it in a .env file next to this one (see .env.example):
-#   MCP_AUTH_TOKEN  shared secret clients must send — required once reachable
-#                   from other machines
+#   (users)         every request needs a per-user token:
+#                   docker compose exec swissjobhunter swissjobhunter-admin user add <name>
+#   MCP_AUTH_TOKEN  optional legacy shared token, acts as MCP_USER
 #   MCP_BIND        127.0.0.1 (default) = this machine only;
 #                   0.0.0.0 = reachable on your network, e.g. http://my-server:8000/mcp
 #   SJH_IMAGE       image to run; set to swissjobhunter-mcp to use a local build
 #
 # For stdio mode (Claude Desktop launching the container itself) you don't need
 # compose — see README.md. Both modes share the same named data volume.
+# On a VPS behind Caddy, use deploy/vps/docker-compose.yml instead (see its README).
 
 services:
   swissjobhunter:

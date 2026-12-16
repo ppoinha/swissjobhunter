@@ -16,6 +16,12 @@ score them against your CV, and remember its own assessments. **No LLM API key i
 needed**: the server does the scraping, storage and fast keyword matching, and Claude
 does the reasoning.
 
+> **This branch: multi-user server for a VPS.** Several people can share one
+> server: each connects with their own token, and their CVs, jobs, scores and
+> application statuses are kept apart under their own user id. See
+> [Multiple users](#multiple-users) and the deploy guide
+> [`deploy/vps/README.md`](deploy/vps/README.md).
+
 Based on [Donvink/swiss-job-hunter](https://github.com/Donvink/swiss-job-hunter) (AGPL-3.0);
 it uses the same job boards and scrapers.
 
@@ -26,6 +32,7 @@ it uses the same job boards and scrapers.
 - [Quick start](#quick-start)
 - [Connecting Claude](#connecting-claude)
 - [Running it on another PC](#running-it-on-another-pc)
+- [Multiple users](#multiple-users)
 - [How to use it](#how-to-use-it)
 - [Tools and prompts](#tools-and-prompts)
 - [Job boards](#job-boards)
@@ -46,8 +53,9 @@ Windows/macOS). There are two ways to get the image.
 [*Publish Docker Image*](.github/workflows/docker-publish.yml) workflow builds the
 image for amd64 and arm64 on every push to `main` (tag `:latest`) and on every
 release tag `v*` (tag `:v1.2.3`), and pushes it to the GitHub Container Registry.
-It runs on GitHub-hosted runners (`ubuntu-latest`), like CI; the arm64 variant is
-built under QEMU emulation. The first build takes around 20 minutes; later builds
+It runs on GitHub-hosted runners, each architecture natively on its own
+(`ubuntu-latest` for amd64, `ubuntu-24.04-arm` for arm64). The multi-user branch
+is published as `:multiuser`. The first build takes around 10 minutes; later builds
 reuse cached layers. Because the repository is private, the runs use your GitHub
 Actions minutes. To run them on your own machine instead, change `runs-on` in
 [`docker-publish.yml`](.github/workflows/docker-publish.yml) and
@@ -203,7 +211,8 @@ reachable by its network name (for example `\\my-server`), and use it from Claud
    MCP_AUTH_TOKEN=<a long random string>
    ```
 
-   Generate a token in PowerShell with
+   (Or leave `MCP_AUTH_TOKEN` out and give each person their own token, see
+   [Multiple users](#multiple-users).) Generate a token in PowerShell with
    `-join ((1..40) | % { [char[]]'abcdefghijkmnpqrstuvwxyz23456789' | Get-Random })`.
 3. Start it:
 
@@ -297,13 +306,51 @@ router.
 
 ---
 
+## Multiple users
+
+In HTTP mode the server is multi-user. A person is a **user**, and each user has
+one or more **API tokens**:
+
+```bash
+swissjobhunter-admin user add alice        # prints Alice's first token, once
+swissjobhunter-admin token create alice    # another one, e.g. for a second device
+swissjobhunter-admin token revoke <id>
+```
+
+(In Docker: `docker exec <container> swissjobhunter-admin …`.) Each person puts
+their own token in their MCP client's `Authorization: Bearer …` header. With
+`PUBLIC_URL` set, people can instead sign in from Claude's "Add custom
+connector" dialog (Desktop, web, mobile) with a one-time invite code
+(`swissjobhunter-admin user invite alice`); see
+[`deploy/vps/README.md`](deploy/vps/README.md). Users then accept terms of use
+and a privacy notice (`/terms`, `/privacy`; editable templates, not legal advice).
+The server
+maps the token to a user id on every request, and every tool reads and writes only
+that user's data:
+
+- **Jobs** are rows tagged with the user id. Two users who find the same vacancy get
+  separate rows, each with their own status, scores and notes. A job id that belongs
+  to someone else behaves like one that does not exist.
+- **CVs** are files in `DATA_DIR/users/<user id>/cvs`, a folder per user.
+
+So the server does keep personal data, per user: a CV saved with `save_cv` stays on
+the server under that user and is used by later calls, rather than being sent along
+with every call. Tokens are stored only as SHA-256 hashes.
+
+`MCP_AUTH_TOKEN`, if set, still works and acts as the user `MCP_USER` ("default"),
+so clients set up for the single-user server keep working. stdio mode has no tokens
+and always acts as `MCP_USER`. A database from the single-user server is upgraded on
+first start: its jobs and CVs go to the user `LEGACY_OWNER` ("default").
+
+---
+
 ## How to use it
 
 1. **Give Claude your CV.** Attach it to the conversation (PDF, Word, or pasted text)
    and ask Claude to save it. Claude extracts the text and calls `save_cv`. You can
    keep several profiles, e.g. `backend` and `data`, if you are searching in
    different directions with different CVs. You can also drop `.txt`, `.md` or `.pdf`
-   files into the volume's `cvs/` folder yourself.
+   files into your folder in the volume, `users/<your user id>/cvs/`, yourself.
 2. **Search.** "Search for *platform engineer* and *SRE* jobs in Zürich." Claude
    calls `search_jobs`. Results are stored and deduplicated across boards.
 3. **Match.** "Rank them against my CV." Claude calls `match_jobs_to_cv` with your
@@ -436,7 +483,13 @@ All settings are environment variables and all are optional. See [`.env.example`
 | `DATABASE_URL` | *(sqlite in `DATA_DIR`)* | Any SQLAlchemy URL |
 | `MCP_TRANSPORT` | `stdio` | `stdio` or `streamable-http` |
 | `MCP_HOST` / `MCP_PORT` | `0.0.0.0` / `8000` (image) | HTTP listen address inside the container |
-| `MCP_AUTH_TOKEN` | *(empty)* | HTTP mode: clients must send `Authorization: Bearer <token>`. Set it whenever other machines can reach the port |
+| `MCP_AUTH_TOKEN` | *(empty)* | HTTP mode always needs a per-user token (see [Multiple users](#multiple-users)); this optional legacy shared token also works and acts as `MCP_USER` |
+| `PUBLIC_URL` | *(empty)* | Public `https://…` address; enables OAuth sign-in with invite codes for Claude's "Add custom connector" |
+| `TERMS_VERSION` | `1` | With `PUBLIC_URL`: version of the terms users must accept; raise it after changing the texts, empty turns acceptance off |
+| `OPERATOR_NAME` / `OPERATOR_CONTACT` / `OPERATOR_JURISDICTION` | placeholders / `Switzerland` | Filled into the terms and privacy templates |
+| `LEGAL_DIR` | *(empty)* | Folder with your own `terms.html` / `privacy.html` instead of the bundled templates |
+| `MCP_USER` | `default` | The user stdio mode and `MCP_AUTH_TOKEN` act as |
+| `LEGACY_OWNER` | `default` | Upgrading from the single-user server: who gets the existing jobs and CVs |
 | `MCP_BIND` | `127.0.0.1` | *docker compose only:* host interface for the port; `0.0.0.0` = your whole network |
 | `MCP_PUBLISHED_PORT` | `8000` | *docker compose only:* host port |
 | `SJH_IMAGE` | `ghcr.io/ppoinha/swissjobhunter-mcp:latest` | *docker compose only:* image to run |
@@ -457,13 +510,18 @@ the slowest because it fetches every detail page. If your client allows longer c
 Everything lives in the `/data` volume:
 
 ```
-/data/swissjobhunter.db   SQLite: jobs, scores, statuses, Claude's assessments
-/data/cvs/<name>.txt      saved CV profiles (.md and .pdf are read too)
+/data/swissjobhunter.db                 SQLite: users, token hashes, and each user's jobs,
+                                        scores, statuses and Claude's assessments
+/data/users/<user id>/cvs/<name>.txt    each user's saved CV profiles (.md and .pdf are read too)
 ```
+
+CVs left in the single-user layout (`/data/cvs/`) are moved to the `LEGACY_OWNER`
+user's folder on start.
 
 **Coming from the old web-app version?** Its `data/jobs.db` is not reused (the schema
 changed), and it is left untouched. To keep your CVs, copy `data/cv.txt` to
-`cvs/default.txt`, and each `data/cv_<direction>.txt` to `cvs/<direction>.txt`.
+`cvs/default.txt`, and each `data/cv_<direction>.txt` to `cvs/<direction>.txt`
+(the server then moves them to the `LEGACY_OWNER` user's folder).
 
 ```bash
 # back up
@@ -496,12 +554,13 @@ UID 1000, so that folder must be writable by UID 1000.
   Engineering AG" vs "Zühlke Group") is kept twice. The original project's
   embedding-based semantic dedup was dropped: it pulled in PyTorch (several GB) for a
   small gain, and Claude can spot such duplicates itself.
-- **Protect HTTP mode with a token.** Without `MCP_AUTH_TOKEN`, anyone who can reach
-  the port can read your stored CVs and jobs (the server logs a warning). The token
-  is sent in plain text over HTTP, which is fine inside your home network but not
-  across the internet: never forward the port on your router; use a private network
-  such as Tailscale instead.
-- **Privacy.** Your CV stays in the local volume. It reaches Claude only when a tool
+- **HTTP mode always needs a token.** Requests without a valid per-user token (or
+  `MCP_AUTH_TOKEN`) get 401. Over plain HTTP the token travels unencrypted, which is
+  fine inside your home network but not across the internet: on a public server put
+  it behind HTTPS (see [`deploy/vps/README.md`](deploy/vps/README.md)), and
+  never forward the port on your router.
+- **Privacy.** Your CV stays in the server's volume, in your user's folder (on a
+  shared server, whoever administers it can read it). It reaches Claude only when a tool
   returns it, as with anything else you share in the conversation.
 - **Licence.** AGPL-3.0, inherited from the original project. If you run a modified
   version as a network service for others (HTTP mode), you must offer them its

@@ -52,15 +52,53 @@ class Settings(BaseSettings):
     mcp_transport: Literal["stdio", "streamable-http"] = "stdio"
     mcp_host: str = "127.0.0.1"
     mcp_port: int = 8000
-    # Shared secret for streamable-http: clients must send
-    # "Authorization: Bearer <token>". Set it whenever the port is reachable
-    # from other machines. Empty = no authentication.
+    # streamable-http always requires "Authorization: Bearer <token>": a
+    # per-user token from `swissjobhunter-admin token create <user>`, or this
+    # optional legacy shared token, which acts as MCP_USER.
     mcp_auth_token: str = ""
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
 
+    # ── OAuth sign-in (HTTP mode) ─────────────────────────────────────────────
+    # The server's public base URL, e.g. https://jobs.example.com. Set → the
+    # server is also an OAuth 2.1 authorization server, so Claude's "Add custom
+    # connector" dialog (Desktop, web, mobile) can sign users in with an invite
+    # code. Empty → only bearer tokens (sjh_…) are accepted.
+    public_url: str = ""
+    invite_ttl_days: int = 7
+    oauth_access_token_ttl_seconds: int = 3600
+    oauth_refresh_token_ttl_days: int = 90
+
+    # ── Terms of use and privacy notice (needs PUBLIC_URL) ─────────────────────
+    # Users must accept them on the sign-in page. Raise TERMS_VERSION after
+    # changing the texts: everyone is asked to accept again. Empty = no terms.
+    terms_version: str = "1"
+    # Filled into the templates (swissjobhunter/legal_texts/*.html), so the texts
+    # carry the operator's details without them being in the repository.
+    operator_name: str = "[operator name]"
+    operator_contact: str = "[contact e-mail]"
+    operator_jurisdiction: str = "Switzerland"
+    # A folder with your own terms.html / privacy.html (same placeholders),
+    # e.g. /data/legal. Empty = the bundled templates.
+    legal_dir: str = ""
+
+    # ── Users ──────────────────────────────────────────────────────────────────
+    # stdio mode has no tokens: every call acts as this user (created on first
+    # use). In HTTP mode the user comes from the bearer token instead.
+    mcp_user: str = "default"
+    # Upgrading from the single-user server: existing jobs and CVs are given to
+    # this user on first start. Rename it later with `swissjobhunter-admin`.
+    legacy_owner: str = "default"
+
     @property
-    def cv_dir(self) -> Path:
+    def legacy_cv_dir(self) -> Path:
+        """Where the single-user server kept CVs (migrated into users/<id>/cvs)."""
         return self.data_dir / "cvs"
+
+    def user_dir(self, user_id: int) -> Path:
+        return self.data_dir / "users" / str(int(user_id))
+
+    def cv_dir(self, user_id: int) -> Path:
+        return self.user_dir(user_id) / "cvs"
 
     @property
     def resolved_database_url(self) -> str:

@@ -5,14 +5,20 @@ name: Publish Docker Image
 # pull` get the right variant on a PC, an Apple Silicon Mac or a Raspberry Pi 4/5.
 #
 #   push to main      → :latest and :main-<run number>
+#   push to the multi-user branch → :multiuser and :multiuser-<run number>
 #   release tag v1.2.3 → :v1.2.3
 #   manual run        → same as the branch/tag it is run on
 #
-# Runs on GitHub-hosted runners (ubuntu-latest). The arm64 variant is built
-# under QEMU emulation, set up by the first step.
+# Each architecture is built natively on its own GitHub-hosted runner
+# (ubuntu-latest for amd64, ubuntu-24.04-arm for arm64) and pushed as
+# :<tag>-amd64 / :<tag>-arm64; a last job joins them into the multi-arch tags.
+# (Building arm64 under QEMU emulation kept failing: Playwright's Chromium
+# download crashed half-way.)
 on:
   push:
-    branches: [main]
+    # claude/project-thread-neuc4u is the multi-user server (deploy/vps)
+    # (deploy/vps); it gets its own tag so :latest stays main's build.
+    branches: [main, claude/project-thread-neuc4u]
     tags: ["v*"]
     # Changes that cannot affect the image don't rebuild it (tags always build).
     paths-ignore:
@@ -21,6 +27,7 @@ on:
       - "ci/**"
       - ".github/workflows/ci.yml"
       - ".github/workflows/scraper-health.yml"
+      - "deploy/**"
   workflow_dispatch:
 
 concurrency:
@@ -28,16 +35,24 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  publish:
-    name: Build & push to GHCR (amd64 + arm64)
-    runs-on: ubuntu-latest
+  build:
+    name: Build ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
     permissions:
       contents: read
       packages: write  # required to push to ghcr.io
     env:
       IMAGE: ghcr.io/${{ github.repository_owner }}/swissjobhunter-mcp
-      TAG: ${{ github.ref_type == 'tag' && github.ref_name || 'latest' }}
-      TAG2: ${{ github.ref_type == 'tag' && github.ref_name || format('main-{0}', github.run_number) }}
+      # tag → v1.2.3; main → latest; any other branch → multiuser (deploy/vps)
+      TAG: ${{ github.ref_type == 'tag' && github.ref_name || (github.ref_name == 'main' && 'latest' || 'multiuser') }}
       # The workflow's own token by default. If GHCR refuses it, add a repository
       # secret GHCR_TOKEN (a personal access token with write:packages) instead.
       REGISTRY_TOKEN: ${{ secrets.GHCR_TOKEN || secrets.GITHUB_TOKEN }}
@@ -45,32 +60,50 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      - name: Set up QEMU (arm64 emulation)
-        uses: docker/setup-qemu-action@v3
-        with:
-          platforms: arm64
-
       - name: Log in to GitHub Container Registry
         run: echo "$REGISTRY_TOKEN" | docker login ghcr.io --username ${{ github.actor }} --password-stdin
 
-      - name: Create multi-platform builder
-        # The default Docker Desktop builder can't always build several
-        # platforms at once; a docker-container builder can. It is removed at
-        # the end of every run (fails harmlessly if one is left behind).
+      - name: Create builder
+        # A docker-container builder, for registry cache import. Removed at the
+        # end of every run (fails harmlessly if one is left behind).
         continue-on-error: true
-        run: docker buildx create --name sjh-multiarch --driver docker-container --bootstrap
+        run: docker buildx create --name sjh-builder --driver docker-container --bootstrap
 
-      - name: Build and push (amd64 + arm64)
+      - name: Build and push ${{ matrix.arch }}
         # Inline cache: the pushed image carries its own cache metadata, so the
-        # next build reuses unchanged layers (Python deps, Chromium) from
-        # :latest instead of rebuilding them under emulation, without
-        # exporting a second full copy of every layer as a separate cache.
-        run: docker buildx build --builder sjh-multiarch --platform linux/amd64,linux/arm64 --tag ${{ env.IMAGE }}:${{ env.TAG }} --tag ${{ env.IMAGE }}:${{ env.TAG2 }} --cache-from type=registry,ref=${{ env.IMAGE }}:latest --cache-to type=inline --push .
+        # next build of this architecture reuses unchanged layers (Python deps,
+        # Chromium) without exporting a second copy of every layer.
+        run: docker buildx build --builder sjh-builder --platform linux/${{ matrix.arch }} --tag ${{ env.IMAGE }}:${{ env.TAG }}-${{ matrix.arch }} --cache-from type=registry,ref=${{ env.IMAGE }}:${{ env.TAG }}-${{ matrix.arch }} --cache-to type=inline --provenance=false --push .
 
       - name: Remove the builder and its build state
         if: always()
         continue-on-error: true
-        run: docker buildx rm sjh-multiarch
+        run: docker buildx rm sjh-builder
+
+      - name: Log out of the registry
+        if: always()
+        continue-on-error: true
+        run: docker logout ghcr.io
+
+  publish:
+    name: Publish multi-arch tags (amd64 + arm64)
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE: ghcr.io/${{ github.repository_owner }}/swissjobhunter-mcp
+      TAG: ${{ github.ref_type == 'tag' && github.ref_name || (github.ref_name == 'main' && 'latest' || 'multiuser') }}
+      TAG2: ${{ github.ref_type == 'tag' && github.ref_name || format('{0}-{1}', github.ref_name == 'main' && 'main' || 'multiuser', github.run_number) }}
+      REGISTRY_TOKEN: ${{ secrets.GHCR_TOKEN || secrets.GITHUB_TOKEN }}
+
+    steps:
+      - name: Log in to GitHub Container Registry
+        run: echo "$REGISTRY_TOKEN" | docker login ghcr.io --username ${{ github.actor }} --password-stdin
+
+      - name: Join amd64 and arm64 into one tag
+        run: docker buildx imagetools create --tag ${{ env.IMAGE }}:${{ env.TAG }} --tag ${{ env.IMAGE }}:${{ env.TAG2 }} ${{ env.IMAGE }}:${{ env.TAG }}-amd64 ${{ env.IMAGE }}:${{ env.TAG }}-arm64
 
       - name: Log out of the registry
         if: always()

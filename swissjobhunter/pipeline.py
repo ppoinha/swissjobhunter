@@ -92,6 +92,7 @@ def validate_sources(sources: Optional[list[str]]) -> list[str]:
 
 
 async def search(
+    user_id: int,
     keywords: list[str],
     location: str,
     sources: list[str],
@@ -101,7 +102,11 @@ async def search(
     linkedin_experience_level: str = "3,4",
     progress: Optional[Progress] = None,
 ) -> SearchOutcome:
-    """Scrape every (keyword, source) pair, sources in parallel, keywords in turn."""
+    """
+    Scrape every (keyword, source) pair, sources in parallel, keywords in turn.
+
+    Results are stored as `user_id`'s jobs.
+    """
     loop = asyncio.get_running_loop()
     deadline = loop.time() + time_budget
     outcome = SearchOutcome()
@@ -125,7 +130,7 @@ async def search(
                 async for scraped in scraper.scrape(keyword, location, max_pages):
                     report.found += 1
                     try:
-                        job, created = upsert_scraped_job(scraped, keyword=keyword)
+                        job, created = upsert_scraped_job(scraped, user_id, keyword=keyword)
                     except Exception as exc:  # one bad record must not end the source
                         log.warning("[%s] could not store %r: %s", report.source, scraped.title, exc)
                         continue
@@ -205,20 +210,23 @@ def _detail_key(job: Job) -> Optional[str]:
 
 
 async def fetch_details(
+    user_id: int,
     job_ids: list[int],
     time_budget: float,
     concurrency: int = 3,
     progress: Optional[Progress] = None,
 ) -> dict[int, str]:
     """
-    Fetch full descriptions for the given jobs where needed.
+    Fetch full descriptions for the given jobs of `user_id` where needed.
+
+    Ids of other users' jobs are ignored, as if they did not exist.
 
     Returns {job_id: outcome}, outcome being one of: fetched, expired (the
     board says the vacancy is gone — the job is marked expired), unavailable,
     error, timed_out. Jobs that did not need fetching are left out.
     """
     with get_session() as session:
-        jobs = session.query(Job).filter(Job.id.in_(job_ids)).all()
+        jobs = session.query(Job).filter(Job.user_id == user_id, Job.id.in_(job_ids)).all()
         todo: dict[str, list[tuple[int, str]]] = {}
         for job in jobs:
             key = _detail_key(job)
@@ -243,7 +251,7 @@ async def fetch_details(
                         return
                 with get_session() as session:
                     job = session.get(Job, job_id)
-                    if job is None:
+                    if job is None or job.user_id != user_id:
                         return
                     if result == ():
                         job.status = JobStatus.EXPIRED.value
